@@ -1,0 +1,241 @@
+import { test as base, expect } from "@playwright/test";
+import { spawn, execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execute = promisify(execFile);
+const binary = process.env.METALLAB_TEST_CLI || "metallab";
+const test = base.extend<{
+  agent: { url: string; token: () => Promise<string> };
+}>({
+  // Playwright reads the destructured names to resolve fixture dependencies.
+  // oxlint-disable-next-line no-empty-pattern
+  agent: async ({}, use) => {
+    const dir = await mkdtemp(join(tmpdir(), "metallab-web-"));
+    const reservation = createServer();
+    reservation.listen(0, "127.0.0.1");
+    await once(reservation, "listening");
+    const address = reservation.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing test port");
+    const port = String(address.port);
+    await new Promise<void>((done) => reservation.close(() => done()));
+    const args = ["--workspace", dir];
+    const server = spawn(binary, [...args, "serve", "--port", port], {
+      stdio: "ignore",
+    });
+    const exited = new Promise<void>((done) => {
+      server.once("exit", () => done());
+      server.once("error", () => done());
+    });
+    const url = "http://127.0.0.1:" + port;
+    try {
+      await expect
+        .poll(
+          async () => {
+            if (server.exitCode !== null)
+              throw new Error("The local test agent could not start.");
+            try {
+              return (await fetch(url)).ok;
+            } catch {
+              return false;
+            }
+          },
+          { timeout: 20_000 },
+        )
+        .toBe(true);
+      await use({
+        url,
+        token: async () =>
+          (
+            await execute(binary, [...args, "browser", "--print-token"])
+          ).stdout.trim(),
+      });
+    } finally {
+      server.kill("SIGTERM");
+      const timer = setTimeout(() => server.kill("SIGKILL"), 4_000);
+      await exited;
+      clearTimeout(timer);
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+});
+
+test("local registration, synthetic baseline, evidence, paired experiment and report", async ({
+  page,
+  agent,
+}) => {
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+  await page.goto(agent.url);
+  await page.getByLabel("One-time token").fill(await agent.token());
+  await page.getByRole("button", { name: "Open workspace" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Workspace setup" }),
+  ).toBeVisible();
+  await page
+    .getByLabel("Local checkout path")
+    .fill("/missing-metallab-test-checkout");
+  await page.getByRole("button", { name: "Register engine" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+
+  await page.getByRole("button", { name: "Load fixture workspace" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Baseline runs" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  await expect(page.locator(".agent-type")).toHaveText("Fixture data");
+  if (process.env.METALLAB_CAPTURE_SCREENSHOT === "1") {
+    await page.screenshot({
+      path: resolve("../docs/screenshot.png"),
+      animations: "disabled",
+    });
+  }
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Baseline runs" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Manifest", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Frozen run manifest" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Download", exact: true }).first(),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Export report" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Export preview" }),
+  ).toContainText("metallab.report.v1");
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "ZIP", exact: true }).click();
+  expect((await download).suggestedFilename()).toMatch(/zip/i);
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Evidence", exact: true }).click();
+  await page.getByRole("searchbox").fill("prefill");
+  await expect(page.locator(".evidence-row").first()).toContainText(
+    "prefill_step_size",
+  );
+  await page.getByText("Evidence scope and provenance").first().click();
+  await expect(page.locator(".evidence-row details[open]")).toContainText(
+    "confidence",
+  );
+
+  await page.getByRole("button", { name: "Import note" }).click();
+  await page.getByLabel("Note title").fill("Peak allocator observation");
+  await page
+    .getByLabel("Research note")
+    .fill("Synthetic note on allocator measurement boundaries.");
+  await page.getByRole("button", { name: "Save note" }).click();
+  await expect(page.getByRole("button", { name: "Save note" })).toHaveCount(0);
+  await page.getByRole("searchbox").fill("Peak allocator observation");
+  await expect(
+    page
+      .locator(".evidence-row")
+      .filter({ hasText: "Peak allocator observation" }),
+  ).toHaveCount(1);
+  await page.getByRole("link", { name: "Experiments", exact: true }).click();
+  await page.getByRole("button", { name: "New experiment" }).click();
+  await page.getByLabel("Prefill chunk size").selectOption("512");
+  await page.getByRole("button", { name: "Run experiment" }).click();
+  await expect(
+    page.getByRole("table", { name: "Paired comparison" }),
+  ).toContainText("held-out", { timeout: 45_000 });
+  await expect(
+    page.getByRole("table", { name: "Paired comparison" }),
+  ).toContainText("Passed");
+  await page.getByRole("link", { name: "Research", exact: true }).click();
+  await page.getByRole("button", { name: "New session" }).click();
+  await page.getByLabel("Candidate attempts").fill("2");
+  await page.getByRole("button", { name: "Start research session" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Selected session" }),
+  ).toBeVisible();
+  await expect(page.locator(".row-between .tag")).toHaveText(
+    /completed|stopped/i,
+    { timeout: 60_000 },
+  );
+  await page.getByRole("button", { name: "Export report" }).click();
+  await expect(page.getByRole("dialog")).toContainText("consumed_bytes");
+  expect(failures).toEqual([]);
+});
+
+test("keyboard navigation and empty workspace on a narrow display", async ({
+  page,
+  agent,
+}) => {
+  await page.setViewportSize({ width: 480, height: 780 });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await expect(
+    page.getByRole("heading", { name: "Workspace setup" }),
+  ).toBeVisible();
+  expect(new URL(page.url()).hash).not.toContain("token");
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to content" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#main")).toBeFocused();
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("link", { name: "Runs", exact: true }).click();
+  await expect(page.getByText("No baseline runs yet")).toBeVisible();
+  await page.getByRole("button", { name: "Run baseline" }).click();
+  await expect(
+    page.getByRole("button", { name: "Queue baseline" }),
+  ).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("resource guard preserves research attempts across resume and stop", async ({
+  page,
+  agent,
+}) => {
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("button", { name: "Load fixture workspace" }).click();
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  await page.getByRole("link", { name: "Research", exact: true }).click();
+  await page.getByRole("button", { name: "New session" }).click();
+  await page.getByText("Stopping conditions", { exact: true }).click();
+  await page.getByLabel("Artifact budget (KiB)").fill("1");
+  await page.getByRole("button", { name: "Start research session" }).click();
+  await expect(page.locator(".row-between .tag")).toHaveText("Paused");
+  await expect(
+    page.locator(".properties").filter({ hasText: "Remaining candidates" }),
+  ).toContainText("artifact budget");
+  await page.getByRole("button", { name: "Resume session" }).click();
+  await expect
+    .poll(
+      async () =>
+        await page
+          .locator("dt", { hasText: /^Attempts$/ })
+          .locator("+ dd")
+          .textContent(),
+    )
+    .toBe("2");
+  await expect(page.locator(".row-between .tag")).toHaveText("Paused");
+  await page.getByRole("button", { name: "Stop session" }).click();
+  await expect(page.locator(".row-between .tag")).toHaveText("Stopped");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Stop session" })).toHaveCount(
+    0,
+  );
+  await expect(page.locator(".row-between .tag")).toHaveText("Stopped");
+  await page.getByRole("button", { name: "Export report" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Stopped by user");
+});

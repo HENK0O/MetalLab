@@ -1,0 +1,30 @@
+{
+  "name": "metallab-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit && npm run lint && prettier --check .",
+    "format": "prettier --write .",
+    "test": "playwright test",
+    "lint": "oxlint --deny-warnings src tests"
+  },
+  "dependencies": {
+    "lucide-react": "1.82.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "oxlint": "1.95.0",
+    "prettier": "3.10.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.0"
+  }
+}

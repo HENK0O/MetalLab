@@ -1,0 +1,39 @@
+# Revision evidence and paired decisions
+
+## What a search result identifies
+
+Registration resolves a local branch, tag or commit to one SHA. MetalLab copies the selected commit and its complete tree into a private Git object store, makes a detached baseline and retains up to 120 ancestor commit subjects. The selection can come from a linked worktree. The original index, refs and uncommitted files stay in place. A shallow source may have fewer history records. Missing submodule content, LFS pointers, unsafe links and oversized trees produce explicit preflight errors. The owned copy is offline and shallow at the selected commit. Its baseline source files are read-only. [Git worktrees](https://git-scm.com/docs/git-worktree)
+
+Search covers UTF-8 Rust, Python, C-family and Metal code, supported build metadata, optimization notes, benchmark sources and selected measurement manifests. Interpretation uses line-bounded symbol and text extraction. A SQLite FTS5 index combines path, symbol and body matches. Unchanged Git blobs share extractor results. Each snapshot has independent coverage, evidence rows and commit anchors. An extractor version change rebuilds that snapshot's index atomically.
+
+Results carry the commit, Git blob ID, relative path, symbol, line span, evidence kind and a confidence explanation. Recognized public upstreams receive pinned URLs. Private excerpts stay local. Static guards, macro definitions and embedded shaders establish places to investigate. An active-path finding needs an independent run-scoped observation. A journal can support a historical negative finding while a newer implementation remains eligible for a different workload. Review a passage in its original context before generalizing. A search without matches leaves coverage uncertain.
+
+## A reproducible MLXL3 query
+
+The source inspection used MLXL3 commit `ede7f3b8d8cbdc995726d48ffff50b276338c039` with Git 2.54.0 on arm64 macOS. Extractor `symbols-v2` indexed 134 of 1,898 tracked files, representing 3,017,980 source bytes and 120 history subjects. The other 1,764 files fell outside its configured paths, types, encoding or size limits. The 4 MiB per-file cap includes the optimization journal at this revision. The aggregate indexed input cap is 64 MiB.
+
+- Searching for `rejected prefill` retrieved historical discussion at lines 229–258 of the optimization notes. The blob is `9c34cbb029993215405c2bef012ee455a84ceb6d`. The source describes past measurements under their own conditions. [Pinned journal passage](https://github.com/HENK0O/mlxl3/blob/ede7f3b8d8cbdc995726d48ffff50b276338c039/docs/metal-quantization-optimization.md#L229-L258)
+- Searching for `prefill` retrieved `prefill_capture_start` at lines 28–32 of `native/src/dflash.rs`. The blob is `ab576e9164621863305468a0464220a12510a0f2`. This query established the presence of a source symbol. Its activation and timing remain unverified by code search. [Pinned Rust symbol](https://github.com/HENK0O/mlxl3/blob/ede7f3b8d8cbdc995726d48ffff50b276338c039/native/src/dflash.rs#L28-L32)
+
+Register that revision, wait for the indexing job and enter the queries in Evidence. To corroborate a result in the original checkout, run the following read-only commands.
+
+```sh
+git rev-parse ede7f3b8d8cbdc995726d48ffff50b276338c039:native/src/dflash.rs
+git show ede7f3b8d8cbdc995726d48ffff50b276338c039:native/src/dflash.rs
+```
+
+## Comparing configurations
+
+An experiment freezes the objective, direction, practical effect, memory and TTFT guardrails, required cases, held-out cases, measurement identity and random seed. Each sample records its own raw artifact reference. The scheduler warms both conditions, interleaves fresh control and candidate trials and screens using two pairs. Confirmation uses eight new pairs for each primary and held-out case. Repeating the run keeps test inputs and termination rules stable. Process and model loads restart on each trial; filesystem caches may remain warm.
+
+The objective summary gives separate baseline and candidate medians, the median paired absolute difference, and the median of paired percentage effects. For throughput an increase is beneficial. For a lower-is-better objective the percentage sign changes so a positive effect still means improvement. With four or more valid pairs, MetalLab resamples whole pairs 1,000 times with a fixed seed and reports the 2.5th and 97.5th percentiles of the median effect. These intervals describe this finite protocol and cannot remove systematic drift.
+
+A validated improvement requires the lower objective bound to exceed the practical floor on every required case, the upper guardrail bounds to fit the limits, exact greedy output and stopping parity, distinct measurement IDs, and comparable frozen inputs. A two-pair screen can only produce a provisional result. The absolute memory ceiling applies to every measured pair. Invalidated blocks retain their indices and reasons. Missing metrics, missing replay references and unavailable quality evidence prevent a validated result. Independent trials and held-out inputs are required for confirmation.
+
+The offline planner varies one supported prefill step at a time. It ranks nearby values first, records the configuration already in force, suppresses prior effective attempts and can prioritize neighbors of a promising result. An evidence link explains where to investigate a mechanism. Licensed external papers or provider suggestions remain hypotheses until tested.
+
+## Reviewing a source change
+
+Register an exact base revision, select a short list of approved engine paths and submit a unified diff. MetalLab checks the allowed paths against tracked regular files and applies the patch only in a detached candidate under its owned repository. Changing dependencies, build hooks, tests, harnesses or metadata requires separate review outside this path. The patch record names the base and the SHA-256 of the normalized Git diff. A developer can export the patch, inspect it locally and run `git apply --check` in a checkout of that base before deciding whether to apply it.
+
+The cleanup preview enumerates one candidate's generated directory and its retained patch digest. Removal requires its exact experiment ID, an explicit confirmation, a matching inode and owned Git repository, a free lease, and an unchanged reviewed diff. Untracked or additional edits block removal. Recovery inspection only lists registered, incomplete or changed records. Each retained registry permits subsequent review of the decision even after the candidate worktree is removed.

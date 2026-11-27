@@ -364,6 +364,42 @@ class Scheduler:
         }
         with self.s.transaction() as db:
             self.s.update(db, rid, manifest=manifest)
+        if job["kind"] == "profile":
+            from .adapters.profiles import capture_cpu, import_profile
+
+            dest = self.s.root / "profiles"
+            if target.get("path"):
+                captured = import_profile(target["path"], dest, run["id"], target["phase"])
+            else:
+                captured = capture_cpu(
+                    engine,
+                    model,
+                    workload,
+                    destination=dest,
+                    run_id=run["id"],
+                    cancelled=cancelled,
+                    timeout=min(120, limit),
+                )
+            check(True)
+            with self.s.transaction() as db:
+                self.s.update(db, rid, capture=captured)
+                self.s.add(
+                    db,
+                    "evidence",
+                    {
+                        "engine_id": engine["id"],
+                        "run_id": run["id"],
+                        "profile_id": rid,
+                        "kind": "profile",
+                        "phase": captured["phase"],
+                        "text": captured["coverage"],
+                        "sha256": captured["sha256"],
+                        "spans": captured["spans"],
+                        "confidence": "Supplementary capture with a user-selected run association.",
+                    },
+                    {"profile": rid},
+                )
+            return
         if job["kind"] == "source_smoke":
             from .science.worker import run_worker_pair
 
@@ -382,6 +418,7 @@ class Scheduler:
                     "plan": target["plan"],
                 },
                 wall_seconds=min(480, int(deadline - time.monotonic())),
+                cancelled=cancelled,
             )
             with self.s.transaction() as db:
                 self.s.artifact(db, result, "source-smoke.json", rid)
@@ -440,6 +477,22 @@ class Scheduler:
                         )
                     self.s.update(db, sid, consumed_bytes=usage)
                 artifact = self.s.artifact(db, measured, f"{case}-{side}.json", rid)
+                if job["kind"] == "baseline" and engine.get("snapshot"):
+                    findings = science.runtime_inventory(
+                        db,
+                        engine["snapshot"],
+                        run_id=run["id"],
+                        workload_id=run["workload_id"],
+                        artifact_sha256=artifact["sha256"],
+                        measurement=measured,
+                    )
+                    for finding in findings:
+                        self.s.add(
+                            db,
+                            "evidence",
+                            {**finding, "engine_id": engine["id"]},
+                            {"run": run["id"], "raw": artifact["id"]},
+                        )
                 row = self.s.add(
                     db,
                     "samples",

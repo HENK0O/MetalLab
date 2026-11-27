@@ -94,6 +94,15 @@ def parser():
     j = group("job", "status cancel list")
     for name in ("status", "cancel"):
         j[name].add_argument("id")
+    prof = group("profile", "import cpu status")
+    prof["status"].add_argument("id")
+    for name in ("import", "cpu"):
+        prof[name].add_argument("--run", required=True)
+    prof["import"].add_argument("--path", required=True)
+    prof["import"].add_argument("--phase", default="unknown")
+    clean = group("maintenance", "recovery cleanup")
+    clean["cleanup"].add_argument("id")
+    clean["cleanup"].add_argument("--confirm", action="store_true")
     q = sub.add_parser("export")
     q.add_argument("id")
     q.add_argument("--format", choices=["json", "markdown", "zip"], default="json")
@@ -253,6 +262,19 @@ def dispatch(a):
         else:
             webbrowser.open(f"http://127.0.0.1:{runtime(root)['port']}/#token={token}")
         return None
+    if cmd == "profile":
+        if a.action == "status":
+            return request(root, "profiles/" + a.id)
+        return request(
+            root,
+            "profiles",
+            {"run_id": a.run, "path": getattr(a, "path", None), "phase": getattr(a, "phase", "process")},
+            a.idempotency_key,
+        )
+    if cmd == "maintenance":
+        if a.action == "recovery":
+            return request(root, "maintenance/recovery")
+        return request(root, "maintenance/cleanup/" + a.id, {"confirm": a.confirm}, a.idempotency_key)
     if cmd == "export":
         content = request(root, "exports/" + a.id + "?format=" + a.format, raw=True)
         if a.output:

@@ -38,6 +38,7 @@ import {
   submit,
   title,
 } from "./api";
+import { Profiles } from "./profiles";
 import type { Entry, ObjectData, ViewProps } from "./api";
 
 export function useDetail(collection: string, entry: Entry | undefined) {
@@ -206,9 +207,11 @@ function Phases({ metrics }: { metrics: ObjectData }) {
     </Section>
   );
 }
-export function Runs({ workspace: w, refresh, selected }: ViewProps) {
-  const [launch, setLaunch] = useState(false),
-    [tab, setTab] = useState("Overview");
+const tabs = ["Overview", "Manifest", "Raw samples", "Profiles", "Artifacts"];
+const tabSlug = (tab: string) => tab.toLowerCase().replaceAll(" ", "-");
+export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
+  const [launch, setLaunch] = useState(false);
+  const tab = tabs.find((t) => tabSlug(t) === detail) ?? "Overview";
   const ordered = [...w.runs].sort((a, b) =>
     string(b.created_at).localeCompare(string(a.created_at)),
   );
@@ -309,11 +312,13 @@ export function Runs({ workspace: w, refresh, selected }: ViewProps) {
           </div>
           <Metrics metrics={metrics} />
           <div className="tabbar" aria-label="Run detail views">
-            {["Overview", "Manifest", "Raw samples", "Artifacts"].map((t) => (
+            {tabs.map((t) => (
               <button
                 key={t}
                 aria-pressed={tab === t}
-                onClick={() => setTab(t)}
+                onClick={() => {
+                  location.hash = link("Runs", run.id) + "/" + tabSlug(t);
+                }}
               >
                 {t}
               </button>
@@ -370,6 +375,14 @@ export function Runs({ workspace: w, refresh, selected }: ViewProps) {
                 value={run.samples ?? []}
               />
             </Section>
+          )}
+          {tab === "Profiles" && (
+            <Profiles
+              key={run.id}
+              run={run}
+              profiles={w.profiles.filter((p) => p.run_id === run.id)}
+              refresh={refresh}
+            />
           )}
           {tab === "Artifacts" && (
             <Section

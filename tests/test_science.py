@@ -314,3 +314,115 @@ def test_enrollment_requires_real_controls(tmp_path, monkeypatch):
         science.run_worker_pair(
             {}, {}, tmp_path, approved_digest="abc", contract="native", model="fixture", manifest={}
         )
+
+
+def test_cleanup_scopes_and_idempotency(checkout, tmp_path):
+    lab = tmp_path / "lab"
+    s = science.snapshot(checkout, "HEAD", lab)
+    a = science.review_patch(s, lab, PATCH, ["core.py"], "first")
+    b = science.review_patch(s, lab, PATCH, ["core.py"], "second")
+    assert [r["status"] for r in science.inspect_recovery(lab)].count("registered candidate") == 2
+    with pytest.raises(science.ScienceError, match="lease"):
+        science.cleanup_worktree(s, lab, "first", active_job_ids=["first"], confirm=True)
+    preview = science.cleanup_worktree(s, lab, "first", active_job_ids=[])
+    assert preview["bytes"] and preview["status"] == "preview" and Path(a["path"]).exists()
+    private = Path(a["path"]) / "my-note"
+    private.write_text("outside reviewed inputs")
+    with pytest.raises(science.ScienceError, match="beyond"):
+        science.cleanup_worktree(s, lab, "first", active_job_ids=[], confirm=True)
+    private.unlink()
+    assert science.cleanup_worktree(s, lab, "first", active_job_ids=[], confirm=True)["status"] == "removed"
+    assert (
+        science.cleanup_worktree(s, lab, "first", active_job_ids=[], confirm=True)["status"]
+        == "already absent"
+    )
+    assert Path(b["path"]).is_dir() and Path(s["path"]).is_dir() and (checkout / "core.py").is_file()
+    assert all(x["job_id"] != "first" for x in science.inspect_recovery(lab) if "job_id" in x)
+
+
+def test_cleanup_rejects_replaced_worktree(checkout, tmp_path):
+    s = science.snapshot(checkout, "HEAD", tmp_path / "lab")
+    a = science.review_patch(s, tmp_path / "lab", PATCH, ["core.py"], "first")
+    candidate = Path(a["path"])
+    candidate.rename(candidate.with_name("kept"))
+    candidate.symlink_to(checkout)
+    with pytest.raises(science.ScienceError, match="belongs"):
+        science.cleanup_worktree(s, tmp_path / "lab", "first", active_job_ids=[], confirm=True)
+    assert (checkout / "core.py").is_file()
+
+
+def test_failed_snapshot_rolls_back(checkout, tmp_path):
+    lab = tmp_path / "lab"
+    with pytest.raises(science.ScienceError):
+        science.snapshot(checkout, "unknown-revision", lab)
+    assert science.inspect_recovery(lab) == []
+
+
+def test_provider_content_cap():
+    class Reply:
+        status = 200
+
+        def getheader(self, key):
+            return None
+
+        def read(self, limit):
+            return b"x" * limit
+
+    class FakeConnection:
+        closed = False
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Reply()
+
+        def close(self):
+            self.closed = True
+
+    conn = FakeConnection()
+    with pytest.raises(science.ScienceError, match="size"):
+        connectors._read(conn, "GET", "/", None, 20)
+    assert conn.closed
+
+
+def test_activation_needs_runtime_marker_and_null_needs_exact_producer(checkout, tmp_path):
+    src = checkout / "native/src"
+    src.mkdir(parents=True)
+    (src / "main.rs").write_text(
+        "fn stats() {\n    mtp_blocks: mtp_session.as_ref().map(|s| s.blocks),\n}\n"
+    )
+    local_git(checkout, "add", "native/src/main.rs")
+    local_git(checkout, "commit", "-qm", "Fixture bridge counter producer")
+    s = science.snapshot(checkout, "HEAD", tmp_path / "lab")
+    db = sqlite3.connect(":memory:")
+    science.index_snapshot(db, s)
+    raw = {
+        "ready": {
+            "bridge_protocol": 1,
+            "runtime_commit": s["commit"][:9],
+            "mtp_supported": True,
+            "dflash_supported": True,
+        },
+        "stats": {"mtp_blocks": None, "dflash_blocks": None},
+    }
+
+    def items():
+        return {
+            x["mechanisms"][0]: x
+            for x in science.runtime_inventory(
+                db, s, run_id="run", workload_id="case", artifact_sha256="a" * 64, measurement={"raw": raw}
+            )
+        }
+
+    assert items()["mtp"]["status"] == "implemented but inactive"
+    assert items()["mtp"]["line_start"] == 2
+    assert items()["dflash"]["activation"] == "unverified"
+    raw["stats"]["dflash_blocks"] = 3
+    assert items()["dflash"]["status"] == "active on this run"
+    raw["ready"]["dflash_supported"] = False
+    assert "conflicts" in items()["dflash"]["confidence"]
+    del raw["stats"]["mtp_blocks"]
+    assert items()["mtp"]["activation"] == "unverified"
+    raw["ready"]["runtime_commit"] = "0000000"
+    assert not items()

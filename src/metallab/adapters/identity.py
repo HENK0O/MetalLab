@@ -65,6 +65,8 @@ def checkpoint_files(root: Path) -> list[Path]:
     for p in root.iterdir():
         if p.name.startswith("."):
             continue
+        if p.is_symlink() or p.is_dir():
+            raise AdapterError("invalid_model", "Materialize a flat data-only model directory.")
         if p.suffix in {".py", ".so", ".dylib", ".pkl", ".bin", ".pt"}:
             raise AdapterError("model_code_disabled", "Use a data-only safetensors checkpoint.")
         if p.suffix in allowed_suffix:
@@ -96,14 +98,38 @@ def inspect_model(path, kind=None, cache_dir=None) -> dict:
             raise AdapterError(
                 "model_code_disabled", "Use a checkpoint with a built-in model and tokenizer architecture."
             )
+    for field in (
+        "tokenizer_file",
+        "vocab_file",
+        "merges_file",
+        "special_tokens_map_file",
+        "added_tokens_file",
+        "chat_template_file",
+    ):
+        value = tconfig.get(field)
+        if value is not None and (
+            not isinstance(value, str) or Path(value).name != value or value not in {p.name for p in files}
+        ):
+            raise AdapterError(
+                "invalid_model", "Materialize all tokenizer inputs inside the registered model."
+            )
+    for settings in (config, config.get("text_config", {})):
+        if not re.fullmatch(
+            r"[a-zA-Z0-9_\-]+", str(settings.get("model_type", config.get("model_type", "")))
+        ):
+            raise AdapterError(
+                "unsupported_model", "The checkpoint must declare a built-in text model_type."
+            )
     if not re.fullmatch(r"[a-zA-Z0-9_\-]+", str(config.get("model_type", ""))):
         raise AdapterError("unsupported_model", "The checkpoint must declare a built-in text model_type.")
     q = (
-        json_file(root / "quantization_config.json")
+        json_file(root / "quantization_config.json", limit=128 * 1024**2)
         if (root / "quantization_config.json").exists()
         else config.get("quantization", {})
     )
     family = "mlxl3" if isinstance(q, dict) and q.get("quant_method") == "exl3" else "mlx-lm"
+    if q is not None and not isinstance(q, dict):
+        raise AdapterError("invalid_model", "The quantization manifest must be a JSON object.")
     if kind and kind != family:
         raise AdapterError(
             "model_mismatch", "Select EXL3 weights for MLXL3 or standard MLX-LM weights for MLX-LM."
@@ -111,13 +137,11 @@ def inspect_model(path, kind=None, cache_dir=None) -> dict:
     index_path = root / "model.safetensors.index.json"
     if index_path.exists():
         refs = json_file(index_path).get("weight_map")
+        shards = {p.name for p in files if p.suffix == ".safetensors"}
         if (
             not isinstance(refs, dict)
             or not refs
-            or any(
-                not isinstance(v, str) or v not in {p.name for p in files if p.suffix == ".safetensors"}
-                for v in set(refs.values())
-            )
+            or any(not isinstance(v, str) or v not in shards for v in refs.values())
         ):
             raise AdapterError(
                 "model_incomplete", "Materialize every local shard referenced by the weights index."
@@ -248,6 +272,16 @@ def register_engine(kind, path=None, revision="HEAD", runtime=None) -> dict:
             raise AdapterError(
                 "runtime_revision_mismatch",
                 "Install mlx-lm from the selected Git commit with pip/uv before registering its Python.",
+            )
+        tree_rows = git(root, "ls-tree", "-r", commit, "--", "mlx_lm").splitlines()
+        source = {}
+        for row in tree_rows:
+            meta, _, name = row.partition("\t")
+            if name.endswith(".py") and "/examples/" not in name:
+                source[name] = meta.split()[-1]
+        if not source or info.get("python_source_digest") != digest(source):
+            raise AdapterError(
+                "runtime_revision_mismatch", "MLX-LM module contents differ from the selected source tree."
             )
         inputs = [executable, HARNESS]
         locks = info["dependency_digest"]

@@ -280,6 +280,7 @@ function App() {
               workspace={workspace}
               refresh={refresh}
               selected={navigation.id}
+              detail={navigation.detail}
             />
           ) : (
             !error && (

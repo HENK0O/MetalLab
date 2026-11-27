@@ -295,6 +295,73 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
         return StreamingResponse(events(), media_type="text/event-stream")
 
+    @app.post(prefix + "/profiles")
+    def profile(req: Request, data: c.ProfileInput):
+        def create(db, body):
+            run = lab.check_baseline(db, body["run_id"])
+            if not body["path"] and run["fixture"]:
+                raise Problem("profile_unavailable", "Select a native engine run for CPU sampling.")
+            target = store.add(
+                db, "profiles", {**body, "status": "queued", "fixture": run["fixture"]}, {"run": run["id"]}
+            )
+            job = lab.job(db, "profile", target["id"])
+            return store.update(db, target["id"], job_id=job["id"])
+
+        return submission(req, data, create)
+
+    @app.get(prefix + "/profiles/{rid}/download")
+    def profile_file(rid: str):
+        import hashlib
+
+        from fastapi.responses import FileResponse
+
+        with store.connection() as db:
+            entry = store.get(db, rid, "profiles")
+        if "capture" not in entry:
+            raise Problem("profile_unavailable", "Wait for a completed profile.", 409)
+        capture = entry["capture"]
+        path = root / "profiles" / capture["sha256"]
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != capture["sha256"]:
+                raise Problem("artifact_corrupt", "The profile failed verification.", 409)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename={
+                "instruments-bundle": "recording.trace.zip",
+                "xctrace-xml": "recording.xml",
+                "macos-sample": "cpu.sample",
+            }[capture["method"]],
+        )
+
+    @app.get(prefix + "/maintenance/recovery")
+    def recovery():
+        from .science import inspect_recovery
+
+        return {"items": inspect_recovery(root / "sources")}
+
+    @app.post(prefix + "/maintenance/cleanup/{rid}")
+    def cleanup(rid: str, data: c.Cleanup):
+        from .science import cleanup_worktree
+
+        with store.transaction() as db:
+            exp = store.get(db, rid, "experiments")
+            run = store.get(db, exp["run_id"], "runs")
+            engine = store.get(db, run["engine_id"], "engines")
+            if not exp.get("patch"):
+                raise Problem("source_required", "Choose a source experiment with an owned worktree.")
+            active = [
+                j["target_id"]
+                for j in store.items(db, "jobs")
+                if j["status"] in ("queued", "preparing", "running", "validating")
+            ]
+            result = cleanup_worktree(
+                engine["snapshot"], root / "sources", rid, active_job_ids=active, confirm=data.confirm
+            )
+            if data.confirm:
+                store.event(db, rid, "cleanup", "Removed the reviewed candidate worktree.")
+            return result
+
     @app.get(prefix + "/artifacts/{rid}")
     def artifact(rid: str):
         with store.connection() as db:
@@ -333,7 +400,10 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.get(prefix + "/{kind}/{rid}")
     def detail(
-        kind: Literal["runs", "sessions", "experiments", "jobs", "engines", "models", "workloads"], rid: str
+        kind: Literal[
+            "runs", "sessions", "experiments", "jobs", "engines", "models", "workloads", "profiles"
+        ],
+        rid: str,
     ):
         with store.connection() as db:
             item = store.get(db, rid, kind)

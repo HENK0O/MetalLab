@@ -98,3 +98,13 @@ class Approval(Input):
     digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     contract: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     model: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+class ProfileInput(Input):
+    run_id: str
+    path: str | None = Field(default=None, min_length=1, max_length=4096)
+    phase: Literal["load", "prefill", "decode", "generation", "process", "unknown"] = "unknown"
+
+
+class Cleanup(Input):
+    confirm: bool = False

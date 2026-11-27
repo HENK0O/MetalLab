@@ -275,3 +275,94 @@ def search(db: sqlite3.Connection, query: str, snapshot_id=None, limit=30):
     sql += f" ORDER BY {order} LIMIT ?"
     params.append(min(max(int(limit), 1), 100))
     return [_record(row) for row in db.execute(sql, params)]
+
+
+def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measurement):
+    """Join explicit bridge protocol markers to source without inferring GPU time."""
+    raw = measurement.get("raw", {})
+    ready = raw.get("ready", {})
+    stats = raw.get("stats", {})
+    if (
+        not snap
+        or not run_id
+        or not workload_id
+        or not re.fullmatch("[a-f0-9]{64}", artifact_sha256)
+        or ready.get("bridge_protocol") != 1
+    ):
+        return []
+    observed_commit = str(ready.get("runtime_commit", ""))
+    if not re.fullmatch("[a-f0-9]{7,40}", observed_commit) or not snap["commit"].startswith(
+        observed_commit
+    ):
+        return []
+    init_evidence(db)
+    records = []
+    mappings = {
+        "dflash": "dflash_blocks: dflash.as_ref().map(|session| session.blocks)",
+        "mtp": "mtp_blocks: mtp_session.as_ref().map(|s| s.blocks)",
+    }
+    for technique, mapping in mappings.items():
+        supported = ready.get(technique + "_supported")
+        if type(supported) is not bool:
+            continue
+        counter = technique + "_blocks"
+        match = db.execute(
+            """SELECT blob,path,symbol,line_start,text FROM science_evidence
+            WHERE snapshot_id=? AND commit_sha=? AND path='native/src/main.rs'
+            AND instr(text,?)>0 ORDER BY line_start LIMIT 1""",
+            (snap["id"], snap["commit"], mapping),
+        ).fetchone()
+        status = "unknown or unverified"
+        activation = "unverified"
+        rationale = "The ready marker describes model support. A matched execution counter is unavailable."
+        count = stats.get(counter)
+        if type(count) is int and count >= 0 and supported:
+            activation = "active" if count else "inactive"
+            status = "active on this run" if count else "implemented but inactive"
+            rationale = (
+                f"The engine reported support and {count} executed {technique} blocks for this request."
+            )
+        elif supported and counter in stats and count is None and match:
+            status, activation = "implemented but inactive", "inactive"
+            rationale = "The bridge reported support and an explicit null block counter. The pinned producer maps an absent session to null."
+        elif supported is False and (type(count) is int and count > 0):
+            rationale = "A positive block count conflicts with the model-support marker. Inspect the original event."
+        elif supported is False:
+            status = "partial or model-specific"
+            rationale = "The ready marker excluded this model from the reported capability."
+        anchor = {}
+        if match:
+            blob, path, symbol, start, body = match
+            line = start + next(i for i, value in enumerate(body.splitlines()) if mapping in value)
+            anchor = {
+                "blob": blob,
+                "path": path,
+                "symbol": symbol,
+                "line_start": line,
+                "line_end": line,
+                "url": f"{snap['upstream']}/blob/{snap['commit']}/{path}#L{line}"
+                if snap.get("upstream")
+                else None,
+            }
+        records.append(
+            {
+                **anchor,
+                "kind": "runtime observation",
+                "status": status,
+                "activation": activation,
+                "implementation": "bridge capability reported",
+                "historical_outcome": None,
+                "phase": "decode",
+                "mechanisms": [technique],
+                "commit": snap["commit"],
+                "snapshot_id": snap["id"],
+                "run_id": run_id,
+                "workload_id": workload_id,
+                "artifact_sha256": artifact_sha256,
+                "source_field": "stats." + counter,
+                "blocks": count,
+                "text": f"{technique.upper()} — {status}. {rationale}",
+                "confidence": rationale,
+            }
+        )
+    return records

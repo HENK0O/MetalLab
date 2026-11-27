@@ -159,7 +159,7 @@ def sandbox_run(argv, read_dirs, scratch, deadline):
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)
             while True:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or (scratch.parent / "cancel").exists():
                     raise ValueError("The worker step exceeded its wall budget.")
                 if not sel.select(0.1):
                     continue
@@ -251,6 +251,10 @@ def run(request, policy):
 
 
 def main():
+    def interrupted(signum, frame):
+        raise InterruptedError("Worker supervisor interrupted.")
+
+    signal.signal(signal.SIGTERM, interrupted)
     policy = json.loads(POLICY.read_text())
     if (
         os.getuid() != pwd.getpwnam("_metallab_worker").pw_uid

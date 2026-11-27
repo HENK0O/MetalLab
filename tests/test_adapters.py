@@ -181,3 +181,49 @@ def test_guardian_observes_controller_death(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
+
+
+def test_imported_profile_preserves_private_bytes_and_scope(tmp_path):
+    import hashlib
+
+    from metallab.adapters.profiles import import_profile
+
+    recording = tmp_path / "capture.xml"
+    data = b"<trace-query-result><node><row><start-time>100</start-time><duration>10</duration></row></node></trace-query-result>"
+    recording.write_bytes(data)
+    row = import_profile(recording, tmp_path / "stored", "run-1", "prefill")
+    assert not row["score_eligible"] and row["spans"][0]["duration_ns"] == 10
+    assert row["sha256"] == hashlib.sha256(data).hexdigest()
+    assert (tmp_path / "stored" / row["sha256"]).read_bytes() == data
+    recording.write_text("<!DOCTYPE evil><trace-toc/>")
+    with pytest.raises(AdapterError, match="DTD"):
+        import_profile(recording, tmp_path / "stored", "run-1")
+
+
+def test_profile_bundle_excludes_linked_files(tmp_path):
+    from metallab.adapters.profiles import import_profile
+
+    root = tmp_path / "recording.trace"
+    root.mkdir()
+    (root / "symbols").write_bytes(b"sample symbols")
+    assert import_profile(root, tmp_path / "stored", "test")["method"] == "instruments-bundle"
+    (root / "other").symlink_to(__file__)
+    with pytest.raises(AdapterError, match="symbolic"):
+        import_profile(root, tmp_path / "stored", "test")
+
+
+def test_frozen_m5_bridge_report():
+    from pathlib import Path
+
+    # Raw bridge 1 events from the physical Qwen3.8 sample in examples/native/mlxl3-flash.json.
+    wire = (Path(__file__).parent / "fixtures" / "mlxl3-2.0.39.jsonl").read_bytes()
+    result = parse_mlxl3(wire, "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a", "$MODEL", 16)
+    assert result["prompt_tokens"] == 58
+    assert result["quality"] == {
+        "token_ids": None,
+        "token_hash": "943099654cc38c02",
+        "generated_tokens": 16,
+        "stop_reason": "length",
+    }
+    assert result["raw"]["ready"]["mtp_supported"] and not result["raw"]["stats"]["mtp_blocks"]
+    assert result["metrics"]["decode_tps"] == pytest.approx(4.671374572634158)

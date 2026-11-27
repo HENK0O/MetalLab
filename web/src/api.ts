@@ -10,6 +10,7 @@ export interface Workspace {
   experiments: Entry[];
   sessions: Entry[];
   hypotheses: Entry[];
+  profiles: Entry[];
   artifacts: Entry[];
   capabilities: ObjectData;
   settings: ObjectData;
@@ -129,7 +130,7 @@ export const pages: Page[] = [
   "Settings",
 ];
 export function route() {
-  const [section, encoded] = location.hash.slice(1).split("/");
+  const [section, encoded, detail] = location.hash.slice(1).split("/");
   const page = pages.find((p) => p.toLowerCase() === section);
   let id = "";
   try {
@@ -137,7 +138,7 @@ export function route() {
   } catch {
     /* Ignore malformed navigation input. */
   }
-  return { page, id };
+  return { page, id, detail };
 }
 export function link(page: Page, id = "") {
   return "#" + page.toLowerCase() + (id ? "/" + encodeURIComponent(id) : "");
@@ -152,4 +153,5 @@ export type ViewProps = {
   workspace: Workspace;
   refresh: Refresh;
   selected: string;
+  detail?: string;
 };

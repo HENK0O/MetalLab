@@ -1,7 +1,7 @@
 import { test as base, expect } from "@playwright/test";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -238,4 +238,48 @@ test("resource guard preserves research attempts across resume and stop", async 
   await expect(page.locator(".row-between .tag")).toHaveText("Stopped");
   await page.getByRole("button", { name: "Export report" }).click();
   await expect(page.getByRole("dialog")).toContainText("Stopped by user");
+});
+
+test("XML profile import preserves timing evidence and original bytes", async ({
+  page,
+  agent,
+}, testInfo) => {
+  const xml =
+    "<trace-query-result><node><row><start-time>100</start-time><duration>17</duration></row></node></trace-query-result>";
+  const path = testInfo.outputPath("synthetic-profile.xml");
+  await writeFile(path, xml);
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("button", { name: "Load fixture workspace" }).click();
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await expect(
+    page.getByRole("option", { name: "Record a native CPU sample" }),
+  ).toBeDisabled();
+  await page.getByLabel("Trace path").fill(path);
+  await page.getByLabel("Associated phase").selectOption("prefill");
+  await page.getByRole("button", { name: "Import trace" }).click();
+  await page.getByText("Trace spans (1)", { exact: true }).click();
+  const row = page
+    .getByRole("table", { name: "Trace spans" })
+    .getByRole("row")
+    .last();
+  await expect(row.getByRole("cell").nth(2)).toHaveText("17");
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download original capture" }).click();
+  const download = await downloadEvent;
+  const archivePath = testInfo.outputPath("download.xml");
+  await download.saveAs(archivePath);
+  expect(await readFile(archivePath, "utf8")).toBe(xml);
+  await page.getByRole("link", { name: "Evidence", exact: true }).click();
+  await page.getByRole("link", { name: "Open run profiles" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Instruments XML" }),
+  ).toBeVisible();
 });

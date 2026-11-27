@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import platform
 import pwd
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 from .snapshots import ScienceError
@@ -36,6 +38,15 @@ def _protected(path):
             raise ScienceError(
                 "The enrolled worker installation must be owned by root and protected from changes."
             )
+
+
+def _enrolled_input(value, base):
+    path = Path(value)
+    if path.resolve() != path or path == Path(base) or not path.is_relative_to(base) or not path.is_dir():
+        raise ScienceError(
+            "Use a dedicated, canonical model or toolchain subdirectory in the enrolled library."
+        )
+    _protected(path)
 
 
 def enrollment():
@@ -66,6 +77,29 @@ def enrollment():
     cap = policy.get("scratch_bytes", 0)
     if not 0 < space.f_blocks * space.f_frsize <= cap <= 64 * 1024**3:
         raise ScienceError("The mounted worker volume exceeds the enrolled hard capacity.")
+    if SCRATCH.stat().st_uid != 0 or not (SCRATCH.stat().st_mode & stat.S_ISVTX):
+        raise ScienceError(
+            "The worker volume root must be administrator-owned with restricted sticky access."
+        )
+    for model in policy.get("models", {}).values():
+        _enrolled_input(model, "/Library/MetalLabWorker/Models")
+    for contract in policy.get("contracts", {}).values():
+        tools = contract.get("toolchain", [])
+        if not tools or not contract.get("steps") or len(contract["steps"]) > 8:
+            raise ScienceError("Enroll a bounded offline build and measurement contract.")
+        for tool in tools:
+            _enrolled_input(tool, "/Library/MetalLabWorker/Toolchains")
+        for step in contract["steps"]:
+            if (
+                not isinstance(step, list)
+                or not step
+                or not all(isinstance(arg, str) and len(arg) <= 4096 for arg in step)
+            ):
+                raise ScienceError("Worker contracts require fixed argument arrays.")
+            entrypoint = Path(step[0])
+            if not any(entrypoint.is_relative_to(tool) for tool in tools):
+                raise ScienceError("Every worker entry point must belong to its root-managed toolchain.")
+            _protected(entrypoint)
     return policy
 
 
@@ -97,24 +131,53 @@ def worker_capability():
         }
 
 
-def _call(request, timeout):
-    blob = json.dumps(request, allow_nan=False).encode()
-    if len(blob) > 16384:
+def _call(request, timeout, cancelled=None):
+    data = json.dumps(request, allow_nan=False).encode()
+    blob: bytes | None = data
+    if len(data) > 16384:
         raise ScienceError("Worker request exceeds the protocol limit.")
     # Only this installed broker may run under the dedicated identity. Its
     # approved recipe and sandbox policy come from root-managed files.
-    proc = subprocess.run(
+    process = subprocess.Popen(
         ["/usr/bin/sudo", "-n", "-u", ACCOUNT, "--", str(BROKER)],
-        check=False,
-        input=blob,
-        capture_output=True,
-        timeout=timeout,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
     )
-    if proc.returncode or len(proc.stdout) > 1024**2:
+    deadline = time.monotonic() + timeout
+    sent_cancel = False
+    try:
+        while True:
+            if not sent_cancel and (time.monotonic() >= deadline or (cancelled and cancelled())):
+                # The controller owns the job directory. A sandboxed descendant
+                # can write only its scratch subdirectory, never this marker.
+                (SCRATCH / request["request"] / "cancel").touch(mode=0o600, exist_ok=False)
+                deadline = time.monotonic() + 4
+                sent_cancel = True
+            if sent_cancel and time.monotonic() >= deadline:
+                raise ScienceError(
+                    "The worker did not acknowledge cancellation. Check the dedicated identity before resuming."
+                )
+            try:
+                stdout, _ = process.communicate(input=blob, timeout=0.15)
+                break
+            except subprocess.TimeoutExpired:
+                blob = None
+        if sent_cancel:
+            raise ScienceError("The worker step reached cancellation or its hard wall deadline.")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    if process.returncode or len(stdout) > 1024**2:
         raise ScienceError("The worker refused the request or exceeded its supervised limit.")
     try:
-        result = json.loads(proc.stdout)
+        result = json.loads(stdout)
     except ValueError as exc:
         raise ScienceError("The worker did not return a valid protocol response.") from exc
     if (
@@ -161,7 +224,6 @@ def _remove_staging(path):
 
 
 def _remaining(deadline, maximum):
-    import time
 
     remaining = min(maximum, int(deadline - time.monotonic()) - 1)
     if remaining < 2:
@@ -169,7 +231,7 @@ def _remaining(deadline, maximum):
     return remaining
 
 
-def verify_worker(policy=None, *, timeout=20):
+def verify_worker(*, timeout=20, cancelled=None):
     """Exercise OS-controlled canaries and independently inspect their effects."""
     import secrets
     import socket
@@ -193,7 +255,7 @@ def verify_worker(policy=None, *, timeout=20):
                 "port": witness.getsockname()[1],
                 "timeout": timeout,
             }
-            reply = _call(request, timeout + 3)["result"]
+            reply = _call(request, timeout + 3, cancelled)["result"]
             witness.settimeout(0.5)
             with witness.accept()[0] as peer:
                 peer.settimeout(0.5)
@@ -271,7 +333,16 @@ def _stage_tree(repository, revision, destination):
 
 
 def run_worker_pair(
-    snapshot, review, managed_root, *, approved_digest, contract, model, manifest, wall_seconds=120
+    snapshot,
+    review,
+    managed_root,
+    *,
+    approved_digest,
+    contract,
+    model,
+    manifest,
+    wall_seconds=120,
+    cancelled=None,
 ):
     """Run a single authorized, symmetric smoke pair through an enrolled contract.
 
@@ -279,9 +350,8 @@ def run_worker_pair(
     lease and reserve the session budget before dispatch. Results remain
     self-reported until independent quality and measurement gates corroborate them.
     """
-    import time
 
-    from .snapshots import _out, _owned, git
+    from .snapshots import _out, _owned
 
     if type(wall_seconds) is not int or not 10 <= wall_seconds <= 480:
         raise ScienceError("A source smoke pair requires a 10 to 480 second limit.")
@@ -303,12 +373,33 @@ def run_worker_pair(
     registry = candidate.with_suffix(".json")
     if registry.is_symlink() or not registry.is_file() or json.loads(registry.read_text()) != review:
         raise ScienceError("The reviewed candidate registry no longer matches.")
+    with os.fdopen(os.open(registry, os.O_RDONLY | os.O_NOFOLLOW), "r") as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return _run_verified_pair(
+            record,
+            candidate,
+            review,
+            policy,
+            approved_digest,
+            contract,
+            model,
+            manifest,
+            deadline,
+            cancelled,
+        )
+
+
+def _run_verified_pair(
+    record, candidate, review, policy, approved_digest, contract, model, manifest, deadline, cancelled
+):
+    from .snapshots import _out, git
+
     diff = git(candidate, "diff", "--cached", "--no-ext-diff", "--no-textconv").stdout
     digest = hashlib.sha256(diff).hexdigest()
     if digest != approved_digest or digest != review["sha256"]:
         raise ScienceError("Explicit approval of the exact staged patch digest is required.")
     candidate_tree = _out(candidate, "write-tree")
-    proof = verify_worker(timeout=_remaining(deadline, 20))
+    proof = verify_worker(timeout=_remaining(deadline, 20), cancelled=cancelled)
     result = {
         "worker": proof,
         "base": record["commit"],
@@ -342,6 +433,7 @@ def run_worker_pair(
                     "timeout": timeout,
                 },
                 timeout + 3,
+                cancelled,
             )
             result[side] = reply["result"]
         finally:

@@ -289,6 +289,7 @@ class Lab:
                     "experiments",
                     "sessions",
                     "hypotheses",
+                    "profiles",
                     "artifacts",
                 )
             }

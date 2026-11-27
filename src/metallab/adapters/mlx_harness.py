@@ -20,10 +20,25 @@ def environment() -> dict:
         )
         for d in md.distributions()
     )
-    direct = json.loads(md.distribution("mlx-lm").read_text("direct_url.json") or "{}")
+    dist = md.distribution("mlx-lm")
+    direct = json.loads(dist.read_text("direct_url.json") or "{}")
+    modules = {}
+    package = Path(str(dist.locate_file("mlx_lm")))
+    for path in sorted(package.rglob("*.py")):
+        name = path.relative_to(package.parent).as_posix()
+        if "/examples/" not in name:
+            data = path.read_bytes()
+            # Git object IDs use the byte length and the object header before its body.
+            modules[name] = hashlib.sha1(
+                b"blob " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False
+            ).hexdigest()
+    source_digest = hashlib.sha256(
+        json.dumps(modules, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     return {
         "version": md.version("mlx-lm"),
         "mlx_version": md.version("mlx"),
+        "python_source_digest": source_digest,
         "python": sys.version.split()[0],
         "commit": direct.get("vcs_info", {}).get("commit_id"),
         "dependency_digest": hashlib.sha256(json.dumps(packages).encode()).hexdigest(),

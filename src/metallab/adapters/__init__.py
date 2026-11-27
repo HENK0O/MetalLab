@@ -175,16 +175,26 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
         thash = done.get("token_hash")
         if thash is not None and not re.fullmatch("[0-9a-f]{16}", thash):
             raise ValueError()
+        native_stop = done.get("stop_reason")
+        if native_stop == "max_tokens" and n != max_tokens:
+            raise AdapterError(
+                "invalid_report", "The engine reported the token limit with a mismatched count."
+            )
+        stop = {"max_tokens": "length", "eos": "stop"}.get(native_stop)
         quality = {
             "token_ids": None,
             "token_hash": thash,
             "generated_tokens": n,
-            "stop_reason": "length" if n == max_tokens else "engine_stop_unspecified",
+            "stop_reason": stop or ("length" if n == max_tokens else "engine_stop_unspecified"),
         }
         # Exclude returned text, local paths and request contents from numeric evidence.
         raw = {
             "stats": {k: v for k, v in s.items() if isinstance(v, (int, float)) or v is None},
-            "memory": {k: v for k, v in mem.items() if isinstance(v, int)},
+            "memory": {
+                k: v
+                for k, v in mem.items()
+                if isinstance(v, int) and k not in {"process_id", "process_start_abstime"}
+            },
             "ready": {
                 k: ready.get(k)
                 for k in (
@@ -200,6 +210,11 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
             },
             "token_hash": thash,
         }
+        flash = ready.get("flash")
+        if isinstance(flash, dict) and isinstance(flash.get("target_policy"), dict):
+            raw["flash_target_policy"] = {
+                key: v for key, v in flash["target_policy"].items() if isinstance(v, (bool, int))
+            }
         return {
             "metrics": metrics,
             "quality": quality,
@@ -207,7 +222,7 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
             "raw": raw,
             "metric_info": _metadata(metrics, "MLXL3 native bridge v1, single generation round"),
             "limitations": [
-                "The native bridge supplies an ordered token hash; individual token IDs and the cause of early stopping are unavailable.",
+                "The native bridge supplies an ordered token hash; individual token IDs are unavailable. Older bridge revisions omit the exact reason for early stopping.",
                 "Allocator peak spans the fresh process. TTFT is the engine boundary; end-to-end first text is a separate native counter.",
             ],
         }

@@ -318,6 +318,12 @@ export function Evidence({ workspace: w, selected }: ViewProps) {
                     {String(e.summary ?? e.excerpt ?? e.text).slice(0, 1200)}
                   </p>
                 )}
+                {typeof e.profile_id === "string" &&
+                  typeof e.run_id === "string" && (
+                    <a href={link("Runs", e.run_id) + "/profiles"}>
+                      Open run profiles
+                    </a>
+                  )}
                 <Reference value={e.url ?? e.pinned_url ?? anchor} />
                 <Details label="Evidence scope and provenance" value={e} />
               </article>

@@ -1,0 +1,1235 @@
+{
+  "schema_version": 1,
+  "scope": "Native Apple GPU; seeded random Llama weights, no language-quality claim.",
+  "engine": {
+    "commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+    "tree": "20904b65cbcf2edfc382bb721bbdd20999c67fe7",
+    "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+    "runtime_info": {
+      "version": "0.32.0",
+      "mlx_version": "0.32.2",
+      "python": "3.12.14",
+      "commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "dependency_digest": "334047831bbd8e646a2c852fe854c16949b8c443b8724c5fd7f87fcdbef7bbc1"
+    }
+  },
+  "model": {
+    "architecture": "llama",
+    "fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+    "tokenizer_digest": "11187c7a2f4b27e66678244bfc8f8b1b33feab9664893c0cc9143043fc678e39",
+    "quantization": {},
+    "weights": "Seeded random Llama, synthetic checkpoint on physical hardware."
+  },
+  "hardware": {
+    "arch": "arm64",
+    "chip": "Apple M5",
+    "cpu_sampler": true,
+    "memory_bytes": 25769803776,
+    "memory_pressure": "1",
+    "metal_trace": "unverified; check xctrace list templates and permissions separately",
+    "native_arm64": true,
+    "os_build": "26C5047e",
+    "os_version": "27.3",
+    "power_source": [
+      "Now drawing from 'AC Power'"
+    ],
+    "swap": "total = 4096.00M  used = 3015.06M  free = 1080.94M  (encrypted)",
+    "system": "Darwin",
+    "thermal_state": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+  },
+  "workload": {
+    "primary_text": "The sum of three and one is four. ",
+    "primary_repetitions": 32,
+    "held_out_text": "What is two plus two? ",
+    "held_out_repetitions": 32,
+    "max_tokens": 16,
+    "seed": 0
+  },
+  "plan": {
+    "direction": "higher",
+    "held_out_cases": [
+      "held-out"
+    ],
+    "max_memory_increase_pct": 2,
+    "max_ttft_increase_pct": 3,
+    "metric": "prefill_tps",
+    "min_pairs": 8,
+    "minimum_effect_pct": 5,
+    "objective": "prefill_tps",
+    "per_job_seconds": 600,
+    "required_cases": [
+      "primary",
+      "held-out"
+    ]
+  },
+  "baseline_run_id": "9d6ed3f8761e4b5da0f8d63f45569d9b",
+  "experiment_id": "0ea2201b54f14bbaabed436a163a67c4",
+  "decision": {
+    "cases": [
+      {
+        "case": "primary",
+        "guards": {
+          "peak_memory_bytes": {
+            "allowed_increase_pct": 2,
+            "samples": {
+              "absolute_change": -1475336.0,
+              "baseline": 2441252.0,
+              "candidate": 965916.0,
+              "effect_pct": -60.43358080198193,
+              "interval_pct": null,
+              "n": 2,
+              "paired_effects_pct": [
+                -60.43358080198193,
+                -60.43358080198193
+              ]
+            },
+            "unit": "bytes"
+          },
+          "ttft_ms": {
+            "allowed_increase_pct": 3,
+            "samples": {
+              "absolute_change": 4.319625499999999,
+              "baseline": 6.022937499999999,
+              "candidate": 10.342562999999998,
+              "effect_pct": 72.71358447145613,
+              "interval_pct": null,
+              "n": 2,
+              "paired_effects_pct": [
+                31.74904086246839,
+                113.67812808044388
+              ]
+            },
+            "unit": "ms"
+          }
+        },
+        "held_out": false,
+        "invalid_pairs": [],
+        "objective": {
+          "absolute_change": -19560.878764439163,
+          "baseline": 49303.96040523221,
+          "candidate": 29743.081640793047,
+          "effect_pct": -39.310159451595226,
+          "interval_pct": null,
+          "n": 2,
+          "paired_effects_pct": [
+            -24.650135668306884,
+            -53.970183234883564
+          ]
+        },
+        "quality": "passed",
+        "unit": "tokens/s",
+        "valid_pairs": 2
+      }
+    ],
+    "direction": "higher",
+    "metric": "prefill_tps",
+    "phase": "screening",
+    "plan": {
+      "direction": "higher",
+      "held_out_cases": [],
+      "max_memory_increase_pct": 2,
+      "max_peak_memory_bytes": null,
+      "max_ttft_increase_pct": 3,
+      "metric": "prefill_tps",
+      "min_pairs": 8,
+      "minimum_effect_pct": 5,
+      "required_cases": [
+        "primary"
+      ],
+      "seed": 1701
+    },
+    "quality": "passed",
+    "reasons": [
+      "primary: ttft_ms increase exceeded its guardrail."
+    ],
+    "uncertainty": "95% percentile interval, 1000 seeded paired bootstrap resamples of the median percent effect.",
+    "unit": "tokens/s",
+    "verdict": "trade-off",
+    "version": 1
+  },
+  "pairs": [
+    {
+      "case": "primary",
+      "phase": "screening",
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": "cba74619fc44173c9a0965ced03cfee2f831905f3ae63d15383cac53764bf9cd",
+      "candidate": "c834d60b34902235f68853aab3095f5c4b63ec51809d51529858b408d18ff2ba"
+    },
+    {
+      "case": "primary",
+      "phase": "screening",
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": "1075c41940359adfcbc4c530b0f4c027f8c359ca8f445df9a4d74705bc21abf1",
+      "candidate": "598dc05d208aeb604b9b548460169bdc482fa52a532f710700de9db0f7ae96f1"
+    }
+  ],
+  "raw": {
+    "1075c41940359adfcbc4c530b0f4c027f8c359ca8f445df9a4d74705bc21abf1": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 2048,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 1592.4341119769942,
+        "load_ms": 13.611959,
+        "peak_memory_bytes": 2441252,
+        "prefill_tps": 50527.78729557825,
+        "total_ms": 15.296333,
+        "ttft_ms": 5.876791
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          5876791,
+          11769250,
+          12006708,
+          12599625,
+          12814166,
+          13105833,
+          13367166,
+          13608916,
+          13848958,
+          14088000,
+          14340291,
+          14502375,
+          14714458,
+          14909125,
+          15100583,
+          15296333
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13611959,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 552644,
+        "mlx_peak_bytes": 2441252,
+        "process_peak_rss_bytes": 99008512,
+        "prompt_tokens": 288,
+        "prompt_tps": 50527.78729557825,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "598dc05d208aeb604b9b548460169bdc482fa52a532f710700de9db0f7ae96f1": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 128,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 3618.3447182539703,
+        "load_ms": 13.373834,
+        "peak_memory_bytes": 965916,
+        "prefill_tps": 23257.847907622454,
+        "total_ms": 16.702959,
+        "ttft_ms": 12.557417
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          12557417,
+          13284459,
+          13482875,
+          13798959,
+          14055875,
+          14297625,
+          14535959,
+          14776834,
+          15025584,
+          15265209,
+          15502542,
+          15741542,
+          15979792,
+          16221334,
+          16461000,
+          16702959
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13373834,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 552644,
+        "mlx_peak_bytes": 965916,
+        "process_peak_rss_bytes": 99303424,
+        "prompt_tokens": 288,
+        "prompt_tps": 23257.847907622454,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "c834d60b34902235f68853aab3095f5c4b63ec51809d51529858b408d18ff2ba": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 128,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 3562.3818179831883,
+        "load_ms": 13.334667,
+        "peak_memory_bytes": 965916,
+        "prefill_tps": 36228.31537396364,
+        "total_ms": 12.338375,
+        "ttft_ms": 8.127709
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          8127709,
+          8826542,
+          9024667,
+          9350667,
+          9594709,
+          9845250,
+          10046459,
+          10362792,
+          10591959,
+          10840959,
+          11076834,
+          11339459,
+          11566000,
+          11848750,
+          12093875,
+          12338375
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13334667,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 522948,
+        "mlx_peak_bytes": 965916,
+        "process_peak_rss_bytes": 99270656,
+        "prompt_tokens": 288,
+        "prompt_tps": 36228.31537396364,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "cba74619fc44173c9a0965ced03cfee2f831905f3ae63d15383cac53764bf9cd": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 2048,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 3582.660211190654,
+        "load_ms": 13.401167,
+        "peak_memory_bytes": 2441252,
+        "prefill_tps": 48080.13351488617,
+        "total_ms": 10.355917,
+        "ttft_ms": 6.169084
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          6169084,
+          6854084,
+          7150875,
+          7440667,
+          7685417,
+          7929209,
+          8167292,
+          8409417,
+          8659834,
+          8902375,
+          9143375,
+          9386334,
+          9635500,
+          9872875,
+          10114084,
+          10355917
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13401167,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 552644,
+        "mlx_peak_bytes": 2441252,
+        "process_peak_rss_bytes": 99057664,
+        "prompt_tokens": 288,
+        "prompt_tps": 48080.13351488617,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "85973d025921483e9ad790c4ef6c0c1f6b92477704cc5b5cfb5074c19972b2ac": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 128,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 3535.200343338657,
+        "load_ms": 13.305625,
+        "peak_memory_bytes": 965916,
+        "prefill_tps": 37021.563733774616,
+        "total_ms": 12.18775,
+        "ttft_ms": 7.944709
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          7944709,
+          8656625,
+          8887792,
+          9192750,
+          9452959,
+          9678459,
+          9962292,
+          10211167,
+          10440750,
+          10680125,
+          10907375,
+          11191125,
+          11418959,
+          11709834,
+          11952750,
+          12187750
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13305625,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 522948,
+        "mlx_peak_bytes": 965916,
+        "process_peak_rss_bytes": 99287040,
+        "prompt_tokens": 288,
+        "prompt_tps": 37021.563733774616,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "e03947f2bfeb9086597305364a10022c80dc4157acf453594b92ac423009a2d1": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 2048,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 1486.4608684716993,
+        "load_ms": 13.333375,
+        "peak_memory_bytes": 2441252,
+        "prefill_tps": 50812.6941177741,
+        "total_ms": 15.929958,
+        "ttft_ms": 5.838875
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          5838875,
+          6559541,
+          6757875,
+          7074000,
+          7333000,
+          7568625,
+          7813208,
+          8047500,
+          8302041,
+          9862083,
+          13737791,
+          14007416,
+          14752125,
+          14947125,
+          15751708,
+          15929958
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13333375,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 552644,
+        "mlx_peak_bytes": 2441252,
+        "process_peak_rss_bytes": 99139584,
+        "prompt_tokens": 288,
+        "prompt_tps": 50812.6941177741,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    },
+    "7f3d1f2daf976a4dd33e9e2c93b67fa25b09d2d22e3d89fc98a05f91c2b50c2d": {
+      "adapter": "mlx-lm",
+      "effective_config": {
+        "batch": 1,
+        "chat_template": "raw text",
+        "concurrency": 1,
+        "max_tokens": 16,
+        "model_cache": "cold",
+        "prefill_step_size": 2048,
+        "process": "fresh",
+        "prompt_cache": "cold",
+        "seed": 0,
+        "system_file_cache": "uncontrolled",
+        "temperature": 0
+      },
+      "engine_commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "fixture": false,
+      "limitations": [
+        "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+        "Allocator peak resets before loading. Request timing excludes tokenization and model load."
+      ],
+      "metric_info": {
+        "decode_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "load_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "peak_memory_bytes": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "bytes"
+        },
+        "prefill_tps": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "derived",
+          "unit": "tokens/s"
+        },
+        "total_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        },
+        "ttft_ms": {
+          "reason": null,
+          "source": "MLX-LM stream_generate and MLX allocator",
+          "status": "measured",
+          "unit": "ms"
+        }
+      },
+      "metrics": {
+        "decode_tps": 3542.5056993012527,
+        "load_ms": 13.938333,
+        "peak_memory_bytes": 2441252,
+        "prefill_tps": 47293.87097931612,
+        "total_ms": 10.500083,
+        "ttft_ms": 6.265792
+      },
+      "model_fingerprint": "d28c577158ea98ad0721b973dd9330a562af1a850484454bb8ab7b99dd4307c6",
+      "prompt_tokens": 288,
+      "quality": {
+        "generated_tokens": 16,
+        "stop_reason": "length",
+        "token_hash": "af84ef96f193716afb81aa28d850e6b322f017946aed2858c591e115896aedb6",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "raw": {
+        "arrival_ns": [
+          6265792,
+          6977125,
+          7202917,
+          7513083,
+          7744000,
+          8026667,
+          8270833,
+          8511125,
+          8734792,
+          9017750,
+          9265917,
+          9506583,
+          9727417,
+          10009375,
+          10256583,
+          10500083
+        ],
+        "device": {
+          "architecture": "applegpu_g17g",
+          "device_name": "Apple M5",
+          "max_buffer_length": 14302248960,
+          "max_recommended_working_set_size": 19069665280,
+          "memory_size": 25769803776,
+          "resource_limit": 499000
+        },
+        "load_ns": 13938333,
+        "mlx_active_bytes": 78600,
+        "mlx_cache_bytes": 552644,
+        "mlx_peak_bytes": 2441252,
+        "process_peak_rss_bytes": 98910208,
+        "prompt_tokens": 288,
+        "prompt_tps": 47293.87097931612,
+        "schema": 1,
+        "stop_reason": "length",
+        "token_ids": [
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27,
+          27
+        ]
+      },
+      "runtime_digest": "25e56a7905d7d8ef627b5bdb4fb510fd73fee1cc89c9c3d703d90b283f3bdcbc",
+      "schema_version": 1,
+      "workload_digest": "bca069565e52ce1c0bbd0fbed44b9a3b0e304aedde9acfbce83c497f677ce2dd"
+    }
+  },
+  "manifest_protocol": "paired-v1",
+  "quality_contract": "Match all 16 greedy token IDs and the stopping reason for each paired block.",
+  "phase": "Screening only. The scheduler stopped at the recorded decision before confirmation.",
+  "raw_digest_encoding": "SHA-256 of UTF-8 JSON with sorted keys, compact separators, ASCII escapes and no trailing newline."
+}

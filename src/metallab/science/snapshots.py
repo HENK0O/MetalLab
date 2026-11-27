@@ -422,7 +422,7 @@ def inspect_recovery(managed_root):
         return []
     if shelf.is_symlink():
         raise ScienceError("Snapshot ownership changed.")
-    results = []
+    results: list[dict] = []
     for path in sorted(shelf.iterdir()):
         if not re.fullmatch("[a-f0-9]{32}", path.name) or path.resolve() != path:
             continue

@@ -1,0 +1,232 @@
+{
+  "run_id": "b83715db5d93851c84cbfc8f",
+  "workload": {
+    "prompt": "What is two plus two?",
+    "max_tokens": 16,
+    "seed": 0
+  },
+  "result": {
+    "metrics": {
+      "decode_tps": 4.671374572634158,
+      "prefill_tps": 5.3689482413716965,
+      "ttft_ms": 10807.326708,
+      "load_ms": 1109.512167,
+      "total_ms": 14018.407625,
+      "peak_memory_bytes": 7731697208
+    },
+    "quality": {
+      "token_ids": null,
+      "token_hash": "943099654cc38c02",
+      "generated_tokens": 16,
+      "stop_reason": "length"
+    },
+    "prompt_tokens": 58,
+    "raw": {
+      "stats": {
+        "cached_prompt_tokens": 0,
+        "context_limit": 4096,
+        "context_used": 74,
+        "decode_seconds": 3.2110462920000007,
+        "decode_tokens": 15,
+        "decode_tps": 4.671374572634158,
+        "dflash_accepted_tokens": null,
+        "dflash_block_seconds": 0.0,
+        "dflash_blocks": null,
+        "dflash_lookup_blocks": null,
+        "dflash_profile": null,
+        "dflash_proposed_tokens": null,
+        "draft_load_seconds": 0.0,
+        "elapsed_seconds": 14.018407625,
+        "end_to_end_ttft_seconds": 10.807752416,
+        "evaluated_prompt_tokens": 58,
+        "generated_tokens": 16,
+        "model_size_gb": 62.814592802,
+        "mtp_accepted_tokens": null,
+        "mtp_blocks": null,
+        "mtp_depth_blocks": null,
+        "mtp_lookup_blocks": null,
+        "mtp_proposed_tokens": null,
+        "prefill_seconds": 10.802860708,
+        "prefill_tps": 5.3689482413716965,
+        "prepare_seconds": 0.0015045,
+        "prompt_tokens": 58,
+        "round_count": 1,
+        "tool_rounds": 0,
+        "tool_seconds": 0.0,
+        "ttft_seconds": 10.807326708
+      },
+      "memory": {
+        "mlx_active_bytes": 7712900032,
+        "mlx_cache_bytes": 0,
+        "mlx_peak_bytes": 7731697208,
+        "process_compressed_lifetime_logical_bytes": 2923708416,
+        "process_compressed_logical_bytes": 2912321536,
+        "process_compressed_peak_logical_bytes": 2917777408,
+        "process_decompressions": 151777,
+        "process_footprint_bytes": 8219826800,
+        "process_ledger_swapins_logical_bytes": 0,
+        "process_lifetime_peak_bytes": 8239585904
+      },
+      "ready": {
+        "runtime_version": "2.0.39",
+        "runtime_commit": "21768f7dabfb",
+        "mlx_version": "0.32.2",
+        "load_seconds": 1.109512167,
+        "dflash_supported": true,
+        "mtp_supported": true,
+        "context_limit": 4096,
+        "bridge_protocol": 1
+      },
+      "token_hash": "943099654cc38c02",
+      "flash_target_policy": {
+        "cold_priority": false,
+        "cold_ready": true,
+        "cold_ready_rows": 2,
+        "cold_shared": false,
+        "dynamic_readers_requested": true,
+        "force_lru": false,
+        "gpu_hot": false,
+        "gpu_hot_wide": false,
+        "native_prepare": false,
+        "native_prepare_requested": false,
+        "overlap": true,
+        "predictor_half": false,
+        "prefetch_pipeline": false,
+        "readers": 4,
+        "resident_gates": false,
+        "routed_index_cache": false,
+        "shared_batch": false,
+        "shared_exl3": false,
+        "stable_expert_kernels": false,
+        "unique_cohorts": false,
+        "weighted_epilogue": false
+      }
+    },
+    "metric_info": {
+      "decode_tps": {
+        "unit": "tokens/s",
+        "status": "derived",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      },
+      "prefill_tps": {
+        "unit": "tokens/s",
+        "status": "derived",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      },
+      "ttft_ms": {
+        "unit": "ms",
+        "status": "measured",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      },
+      "load_ms": {
+        "unit": "ms",
+        "status": "measured",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      },
+      "total_ms": {
+        "unit": "ms",
+        "status": "measured",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      },
+      "peak_memory_bytes": {
+        "unit": "bytes",
+        "status": "measured",
+        "source": "MLXL3 native bridge v1, single generation round",
+        "reason": null
+      }
+    },
+    "limitations": [
+      "The native bridge supplies an ordered token hash; individual token IDs are unavailable. Older bridge revisions omit the exact reason for early stopping.",
+      "Allocator peak spans the fresh process. TTFT is the engine boundary; end-to-end first text is a separate native counter."
+    ],
+    "schema_version": 1,
+    "fixture": false,
+    "effective_config": {
+      "allocator_cache_mib": 0,
+      "context_length": 4096,
+      "mtp": false,
+      "dflash2": false,
+      "mcp": false,
+      "temperature": 0,
+      "batch": 1,
+      "concurrency": 1,
+      "max_tokens": 16,
+      "seed": 0,
+      "prompt_cache": "cold",
+      "model_cache": "cold",
+      "process": "fresh",
+      "system_file_cache": "uncontrolled",
+      "chat_template": "engine chat"
+    },
+    "adapter": "mlxl3",
+    "engine_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+    "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+    "workload_digest": "794121be98f6353694ff738247cafaf664027291cdf3f32dfb1cbee945673164",
+    "runtime_digest": "a9d5d07796a3c0ffdcf46eae01ced78df0297b7644816cf1cffdedda2331a00b"
+  },
+  "engine": {
+    "kind": "mlxl3",
+    "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+    "tree": "5577730482ce0e53ff044336dbcb9c5fdff6e5d2",
+    "runtime_info": {
+      "architecture": "aarch64",
+      "backend": "mlx",
+      "bridge_protocol": 1,
+      "chat_enabled": true,
+      "commit": "21768f7dabfb",
+      "mlx_enabled": true,
+      "profile": "release",
+      "version": "2.0.39",
+      "allocator_cache_limit_supported": true
+    },
+    "runtime_digest": "a9d5d07796a3c0ffdcf46eae01ced78df0297b7644816cf1cffdedda2331a00b",
+    "dependency_digest": "3207b19e73b22f20c50f2807bbc3d5cc190087ec",
+    "adapter_version": 1
+  },
+  "model": {
+    "kind": "mlxl3",
+    "architecture": "qwen4_exp",
+    "quantization": {
+      "quant_method": "exl3",
+      "bits": 2.05,
+      "head_bits": 4,
+      "codebook": "mul1"
+    },
+    "context_limit": 262144,
+    "verified": true,
+    "fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+    "tokenizer_digest": "3b0d63376fde773a27ae396ee77446063ead10bbb7b0b376932410da818226a6",
+    "label": "Qwen3.8-Flash-Next EXL3 2.05 bpw"
+  },
+  "hardware": {
+    "system": "Darwin",
+    "arch": "arm64",
+    "native_arm64": true,
+    "os_version": "27.3",
+    "os_build": "26C5047e",
+    "chip": "Apple M5",
+    "memory_bytes": 25769803776,
+    "thermal_state": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "swap": "total = 4096.00M  used = 3015.06M  free = 1080.94M  (encrypted)",
+    "power_source": [
+      "Now drawing from 'AC Power'"
+    ],
+    "memory_pressure": "1",
+    "cpu_sampler": true,
+    "metal_trace": "unverified; check xctrace list templates and permissions separately"
+  },
+  "schema_version": 1,
+  "scope": "Single native cold-process observation; OS file-cache state uncontrolled. No paired comparison.",
+  "activation": {
+    "integration": "MLXL3 native bridge v1",
+    "implemented": "DFlash and MTP both reported as supported by the loaded model",
+    "observed": "Both were disabled in the frozen request. The completion reported no DFlash or MTP blocks.",
+    "limitation": "Native runtime report; no independent Metal trace or token-ID stream was captured."
+  },
+  "raw_digest": "2c40e8126f5f08fb308943aeae6c0c8b549b3583e1f3e011a2450f6de9d2ce31"
+}

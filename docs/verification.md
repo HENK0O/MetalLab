@@ -1,0 +1,15 @@
+# Verification matrix
+
+The portable tier runs the application against deterministic fixtures. The native tier uses separately prepared, trusted runtimes and locally available weights. The public CI job has read-only repository permissions and runs on a hosted Linux CPU runner.
+
+| Surface | Observed result | Scope |
+| --- | --- | --- |
+| Agent and packaging | Source distribution and wheel build. Installed wheel serves its bundled UI. | CPython 3.12, arm64 macOS 27.3 build 26C5047e. |
+| CLI, API and browser | Ticket exchange, CSRF, state persistence, event cursors, idempotent jobs, experiment screening and confirmation, report downloads and bounded research tested. | Portable Python integration suite and Chromium against an installed wheel. |
+| MLX-LM | Repeated physical greedy generation, paired screening, token identity and allocator memory recorded. | Apple M5, 24 GiB. MLX-LM 0.32.0, MLX 0.32.2, explicitly synthetic model weights. A pretrained MLX-LM text checkpoint was unavailable for this pass. |
+| MLXL3 | Native protocol and runtime revision verified. Completed Qwen3.8 Flash Next EXL3 text generation with native throughput and allocator data. | Apple M5, separate single cold run. Qwen3.6-35B-A3B EXL3 reached the macOS memory-pressure guard, including a zero-cache attempt. |
+| Profiling | Native CPU sample captured and hash verified. XML import and private file download exercised. | Sample reports and Instruments imports are associated with a run. An on-device Metal Instruments capture remains unverified. |
+| Source research | Committed MLXL3 sources and negative historical outcomes resolved to stable anchors. | Index coverage and historical scope are recorded per snapshot. |
+| Worker execution | Disabled on the acceptance Mac. Reviewed worktree, digest, denial and cleanup tests use portable controls. | No administrator-enrolled native worker was available for a live source experiment. |
+
+Published native samples and run-specific limitations are in [the evidence directory](../examples/native/) and the [adapter guide](adapters.md). The first-run commands and policy boundaries are in the [operations guide](operations.md). The release acceptance gates for a provisioned worker and a representative pretrained MLX-LM model remain open.

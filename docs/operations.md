@@ -1,0 +1,70 @@
+# Running an investigation
+
+## Agent lifecycle
+
+Start a foreground agent with `metallab serve --open`. For an explicit background process, use `metallab start`, `metallab browser`, and `metallab stop`. Set `--workspace PATH` before the command or set `METALLAB_WORKSPACE`. Use the same selection in each terminal. The parent directory must be accessible and the workspace itself must be owned by the current user with mode 0700. Select a directory outside your source and model checkouts.
+
+`metallab doctor` reports the native architecture, operating system, available instrumentation and worker enrollment. `metallab status` requires an active agent and returns registered objects, active jobs and capability state. If the address is busy, choose another port with `serve --port PORT`. Launch another browser session with `metallab browser`. For manual entry, `metallab browser --print-token` prints a one-time code valid for 90 seconds. The browser exchanges it for an HttpOnly session. The local runtime credential and agent log belong in the private workspace.
+
+## Fixture walkthrough
+
+1. Run `metallab --workspace ~/.metallab-demo serve --fixture --open`. The agent queues a synthetic baseline. The Runs view shows its job, metric units, quality and raw samples.
+2. Open **Experiments**, select the completed run and change the prefill step to 512. Inspect the screening verdict, held-out confirmation and raw pairs.
+3. Open **Research** and start a session with two candidates and a five-minute deadline. The agent ranks eligible parameter changes, accounts for each attempt and records an explicit finish reason.
+4. Open the report preview, inspect its shareable fields and export the bundle. Select **Evidence** and search for `prefill` to inspect the fixture attribution.
+
+## Native and scripted use
+
+Start an empty workspace and register a trusted engine checkout, its immutable revision and a compatible local checkpoint. The MLXL3 executable must match the registered bridge revision. Supply the interpreter from the pinned environment for MLX-LM. See the [native guide](adapters.md).
+
+```sh
+metallab engine add --adapter mlxl3 --path "$CHECKOUT" --revision "$COMMIT" --executable "$MLXL3_BINARY"
+metallab model add --path "$LOCAL_MODEL"
+metallab workload add --name "Short greedy decode" --prompt-file prompt.txt --held-out-file held-out.txt --max-tokens 32 --seed 0
+metallab baseline run --engine "$ENGINE_ID" --model "$MODEL_ID" --workload "$WORKLOAD_ID"
+metallab job status "$JOB_ID"
+metallab baseline status "$RUN_ID"
+metallab evidence search prefill --engine "$ENGINE_ID"
+metallab profile cpu --run "$RUN_ID"
+```
+
+The JSON output of a registration includes its `id`. Baseline submission includes both the job `id` and `run_id`. For MLX-LM substitute `--adapter mlx-lm --executable "$MLX_PYTHON"`. A guided configuration experiment uses a completed MLX-LM or fixture baseline.
+
+```sh
+metallab experiment run --run "$RUN_ID" --prefill-step-size 512 --objective prefill_tps
+metallab research start --run "$RUN_ID" --max-candidates 3 --wall-seconds 1800
+metallab research status "$SESSION_ID"
+metallab research pause "$SESSION_ID"
+metallab research resume "$SESSION_ID"
+metallab research stop "$SESSION_ID"
+metallab export "$SESSION_ID" --format zip --output investigation.zip
+```
+
+Pause allows the current bounded measurement to reach a checkpoint. A partially measured candidate consumes its attempt and remains in history. Resume considers the next eligible change. Stop requests cancellation of active dispatch. An unexpected restart interrupts in-flight jobs and leaves research paused. The original UTC deadline remains in force during a pause or shutdown. A completed or stopped session requires a fresh start. Input registration and dependency provisioning take place before a session is authorized.
+
+## Optional evidence and research
+
+Import a note with `metallab evidence import --engine "$ENGINE_ID" --title "Allocator notes" --file notes.txt`. Notes are local, unverified claims. Import supplementary captures with `metallab profile import --run "$RUN_ID" --phase prefill --path "$TRACE"`. CPU captures use a fresh, unscored process. A private trace download requires an authenticated browser session.
+
+Research defaults to one worker, three candidates, 30 minutes, a per-job limit, a finite artifact allowance and zero external calls. Set `--public-url` on a particular session to allow one bounded request to a pinned upstream document or versioned arXiv abstract. Set both `--provider-endpoint` and `--provider-model` to allow one recipe suggestion from an explicitly configured loopback endpoint. The connector sends a metric name, adapter name, allowed values and opaque evidence IDs. Response size, permitted parameter values and references are checked. Calls are reserved before use, including failures. The local provider shares the measurement lock. Billed remote providers are unavailable.
+
+## HTTP and export contracts
+
+The API lives under `/api/v1`. Read the workspace with `GET /state`, or inspect an individual run, job, session or experiment by ID. Submit to `POST /baselines`, `/experiments` or `/sessions`. Supply the same `Idempotency-Key` to recover a previous submission. Reusing a key with different inputs returns HTTP 409. CLI scripts can supply `--idempotency-key KEY` before the command. The progress stream at `GET /events` supports `Last-Event-ID` and `?after=N`. Each ordered event has an integer `id`, a UTC timestamp, a target ID, a state and a message. Use the status endpoint after reconnecting. Requests exceeding 1 MiB are rejected. CLI exit codes are 0 for success, 1 for a local or transport failure, 2 for invalid CLI syntax, and 3 for an API error. Error JSON contains `error.code` and `error.message`.
+
+Use `GET /exports/ID?format=json` to preview the shareable projection. A ZIP contains `report.json`, `report.md` and `SHA256SUMS`. From the extracted directory run `shasum -a 256 -c SHA256SUMS`. To replay, supply the private prompt and held-out files and registered weights, verify their digests, substitute local paths and compare fresh runs under the same policy. Raw measurement downloads, trace downloads and source patches are separate explicit actions. Review a patch with `metallab experiment patch "$EXPERIMENT_ID"`. Export before removing a worktree.
+
+## Storage, recovery and maintenance
+
+Stop the agent, copy the entire private workspace to protected storage and preserve permissions. The directory contains SQLite records, immutable artifact files, owned Git copies and optional profiles. Restore to the same canonical path to retain absolute source ownership records. A fresh empty directory starts a new investigation. Retention is manual. Use `metallab maintenance recovery` for a metadata-only inspection, then `metallab maintenance cleanup "$EXPERIMENT_ID"` for a candidate-specific preview. Add `--confirm` to remove that registered, inactive worktree. The original checkout and historical measurements live separately.
+
+If a measurement trips a resource guard, inspect the recorded reason and current host conditions. Close other heavy processes or choose a compatible smaller checkpoint, then explicitly resume or submit a fresh run. A mismatch in runtime revision, tokenizer or shard identity requires a new registration. Missing quality or dispatch evidence produces an incomplete result.
+
+## Optional small pretrained checkpoint
+
+A separate operator can provision a data-only Llama-family checkpoint for a local MLX-LM trial. The upstream SmolLM2-135M-Instruct model card declares Apache-2.0. The example below pins revision `12fd25f77366fa6b3b4b768ec3050bf629380bac`. This specific pretrained combination remains unverified in the native matrix. Run the following only when you choose to download its weights using an already installed Hugging Face CLI. MetalLab never runs this command during an investigation. [Upstream model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac)
+
+```sh
+hf download HuggingFaceTB/SmolLM2-135M-Instruct --revision 12fd25f77366fa6b3b4b768ec3050bf629380bac --include '*.safetensors' '*.json' '*.txt' --local-dir "$LOCAL_MODEL"
+metallab model add --path "$LOCAL_MODEL"
+```

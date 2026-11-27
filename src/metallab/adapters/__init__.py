@@ -1,0 +1,453 @@
+"""Registered adapters for offline, single-request greedy generation."""
+
+import itertools
+import json
+import math
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from .identity import HARNESS, check_model, digest, hardware_profile, inspect_model, register_engine, stamp
+from .runner import AdapterError, execute
+
+__all__ = [
+    "AdapterError",
+    "benchmark",
+    "hardware_profile",
+    "inspect_model",
+    "preset_workload",
+    "probe",
+    "register_engine",
+]
+STEPS = (128, 256, 512, 1024, 2048, 4096)
+UNITS = {
+    "decode_tps": "tokens/s",
+    "prefill_tps": "tokens/s",
+    "ttft_ms": "ms",
+    "load_ms": "ms",
+    "peak_memory_bytes": "bytes",
+    "total_ms": "ms",
+}
+
+
+def preset_workload(name: str, context_limit=4096) -> dict:
+    sizes = {
+        "small": (1, 16),
+        "medium": (16, 64),
+        "long": (128, 128),
+        "stress": (max(1, (min(context_limit, 16384) - 64) // 10), 32),
+    }
+    if name not in sizes:
+        raise AdapterError("invalid_workload", "Choose small, medium, long, or stress.")
+    repetitions, max_tokens = sizes[name]
+    return {
+        "name": name,
+        "suite_version": 1,
+        "prompt": "Repeat the number two. " * repetitions,
+        "max_tokens": max_tokens,
+        "seed": 0,
+    }
+
+
+def probe(engine: dict, model: dict | None = None) -> dict:
+    kind = engine["kind"]
+    reasons = []
+    if kind != "fixture":
+        if not hardware_profile()["native_arm64"]:
+            reasons.append("Use a native arm64 macOS process with a Metal device.")
+        if not engine.get("runtime") or not Path(engine["runtime"]).is_file():
+            reasons.append("Register the executable for the selected revision.")
+        elif kind == "mlx-lm" and not reasons:
+            try:
+                execute([engine["runtime"], "-I", "-B", str(HARNESS), "probe"], timeout=20)
+            except AdapterError as exc:
+                reasons.append(str(exc))
+    if model and model.get("kind") != kind:
+        reasons.append("Register a matching data-only checkpoint for this adapter.")
+    return {
+        "ready": not reasons,
+        "kind": kind,
+        "reasons": reasons,
+        "fixture": kind == "fixture",
+        "recipes": {"prefill_step_size": list(STEPS)} if kind in {"mlx-lm", "fixture"} else {},
+        "profiling": "native phase timers" if kind != "fixture" else "synthetic phase timers",
+        "source_execution": False,
+        "conditions": ["fresh process, cold model, cold prompt cache; system file cache uncontrolled"],
+    }
+
+
+def number(value, field, *, integer=False, positive=False):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int if integer else (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        or (positive and not value)
+    ):
+        raise AdapterError("invalid_report", f"Runtime report has an invalid {field}.")
+    return value
+
+
+def _metadata(metrics: dict, source: str) -> dict:
+    return {
+        k: {
+            "unit": UNITS[k],
+            "status": "unavailable"
+            if v is None
+            else (
+                "estimated"
+                if source == "synthetic fixture"
+                else "derived"
+                if k.endswith("_tps")
+                else "measured"
+            ),
+            "source": source,
+            "reason": "Fewer than two output tokens or the adapter did not expose this counter."
+            if v is None
+            else None,
+        }
+        for k, v in metrics.items()
+    }
+
+
+def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> dict:
+    try:
+        events = [json.loads(line) for line in data.splitlines() if line.strip()]
+        if not all(isinstance(e, dict) for e in events):
+            raise ValueError()
+        if any(e.get("type") == "error" for e in events):
+            raise AdapterError(
+                "engine_rejected",
+                "The native bridge rejected the local model or workload. Check architecture and context support.",
+            )
+        (ready,) = [e for e in events if e.get("type") == "ready"]
+        (done,) = [
+            e for e in events if e.get("type") == "complete" and e.get("request_id") == "measurement"
+        ]
+        rev = ready.get("runtime_commit", "")
+        if (
+            ready["bridge_protocol"] != 1
+            or not re.fullmatch("[0-9a-f]{7,40}", rev)
+            or not commit.startswith(rev)
+        ):
+            raise AdapterError(
+                "runtime_revision_mismatch", "The bridge identity differs from the pinned runtime."
+            )
+        if ready["model"] != model_path or events.index(ready) >= events.index(done):
+            raise AdapterError(
+                "model_mismatch", "The bridge reported a different model or an invalid event order."
+            )
+        s = done["stats"]
+        n = number(s["generated_tokens"], "generated_tokens", integer=True)
+        p = number(s["prompt_tokens"], "prompt_tokens", integer=True, positive=True)
+        if (
+            not 0 < n <= max_tokens
+            or s["decode_tokens"] != n - 1
+            or s["cached_prompt_tokens"] != 0
+            or s["evaluated_prompt_tokens"] != p
+        ):
+            raise AdapterError(
+                "invalid_report", "Unexpected counts, prompt-cache reuse or truncated generation."
+            )
+        if (
+            done.get("context_full")
+            or s.get("tool_rounds", 0)
+            or s.get("dflash_blocks")
+            or s.get("mtp_blocks")
+        ):
+            raise AdapterError(
+                "unexpected_dispatch", "Context truncation or an unexpected dispatch invalidated this run."
+            )
+        dec_s = number(s["decode_seconds"], "decode time", positive=n > 1)
+        pre_s = number(s["prefill_seconds"], "prefill time", positive=True)
+        mem = s.get("memory") or {}
+        metrics = {
+            "decode_tps": (n - 1) / dec_s if n > 1 else None,
+            "prefill_tps": p / pre_s,
+            "ttft_ms": 1000 * number(s["ttft_seconds"], "ttft"),
+            "load_ms": 1000 * number(ready["load_seconds"], "load time"),
+            "total_ms": 1000 * number(s["elapsed_seconds"], "elapsed time"),
+            "peak_memory_bytes": number(mem["mlx_peak_bytes"], "allocator peak", integer=True)
+            if mem.get("mlx_peak_bytes") is not None
+            else None,
+        }
+        thash = done.get("token_hash")
+        if thash is not None and not re.fullmatch("[0-9a-f]{16}", thash):
+            raise ValueError()
+        quality = {
+            "token_ids": None,
+            "token_hash": thash,
+            "generated_tokens": n,
+            "stop_reason": "length" if n == max_tokens else "engine_stop_unspecified",
+        }
+        # Exclude returned text, local paths and request contents from numeric evidence.
+        raw = {
+            "stats": {k: v for k, v in s.items() if isinstance(v, (int, float)) or v is None},
+            "memory": {k: v for k, v in mem.items() if isinstance(v, int)},
+            "ready": {
+                k: ready.get(k)
+                for k in (
+                    "runtime_version",
+                    "runtime_commit",
+                    "mlx_version",
+                    "load_seconds",
+                    "dflash_supported",
+                    "mtp_supported",
+                    "context_limit",
+                    "bridge_protocol",
+                )
+            },
+            "token_hash": thash,
+        }
+        return {
+            "metrics": metrics,
+            "quality": quality,
+            "prompt_tokens": p,
+            "raw": raw,
+            "metric_info": _metadata(metrics, "MLXL3 native bridge v1, single generation round"),
+            "limitations": [
+                "The native bridge supplies an ordered token hash; individual token IDs and the cause of early stopping are unavailable.",
+                "Allocator peak spans the fresh process. TTFT is the engine boundary; end-to-end first text is a separate native counter.",
+            ],
+        }
+    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+        if isinstance(exc, AdapterError):
+            raise
+        raise AdapterError("invalid_report", "Unsupported or incomplete MLXL3 protocol 1 report.") from exc
+
+
+def parse_mlx(data: bytes, max_tokens: int) -> dict:
+    try:
+        r = json.loads(data)
+        if r["schema"] != 1 or r["stop_reason"] not in {"length", "stop"}:
+            raise ValueError()
+        ids = r["token_ids"]
+        times = r["arrival_ns"]
+        if (
+            not 0 < len(ids) <= max_tokens
+            or len(times) != len(ids)
+            or any(type(i) is not int or i < 0 for i in ids)
+        ):
+            raise ValueError()
+        for t in times:
+            number(t, "token arrival", positive=True, integer=True)
+        if any(y <= x for x, y in itertools.pairwise(times)) or (
+            r["stop_reason"] == "length" and len(ids) != max_tokens
+        ):
+            raise ValueError()
+        metrics = {
+            "decode_tps": (len(ids) - 1) * 1e9 / (times[-1] - times[0]) if len(ids) > 1 else None,
+            "prefill_tps": number(r["prompt_tps"], "prefill", positive=True),
+            "ttft_ms": times[0] / 1e6,
+            "load_ms": number(r["load_ns"], "load", positive=True) / 1e6,
+            "total_ms": times[-1] / 1e6,
+            "peak_memory_bytes": number(r["mlx_peak_bytes"], "peak bytes", integer=True),
+        }
+        return {
+            "metrics": metrics,
+            "quality": {
+                "token_ids": ids,
+                "token_hash": digest(ids),
+                "generated_tokens": len(ids),
+                "stop_reason": r["stop_reason"],
+            },
+            "raw": r,
+            "prompt_tokens": number(r["prompt_tokens"], "prompt_tokens", integer=True, positive=True),
+            "metric_info": _metadata(metrics, "MLX-LM stream_generate and MLX allocator"),
+            "limitations": [
+                "Stream timings count the terminal token event, including EOS. MLX-LM prompt TPS includes first-token computation.",
+                "Allocator peak resets before loading. Request timing excludes tokenization and model load.",
+            ],
+        }
+    except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+        if isinstance(exc, AdapterError):
+            raise
+        raise AdapterError(
+            "invalid_report", "MLX-LM returned an invalid or incomplete generation stream."
+        ) from exc
+
+
+def benchmark(
+    engine: dict,
+    model: dict,
+    workload: dict,
+    config: dict | None = None,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    timeout: float = 120,
+    workdir=None,
+    _cpu_sample: Path | None = None,
+) -> dict:
+    deadline = time.monotonic() + timeout
+    if not 0 < timeout <= 86400:
+        raise AdapterError("invalid_plan", "Choose a finite wall-time budget.")
+    if cancelled and cancelled():
+        raise AdapterError("cancelled", "The controller cancelled the measurement.")
+    kind = engine["kind"]
+    prompt = workload.get("prompt", "")
+    limit = workload.get("max_tokens", 16)
+    seed = workload.get("seed", 0)
+    if (
+        not isinstance(prompt, str)
+        or not prompt.strip()
+        or len(prompt.encode()) > 128 * 1024
+        or type(limit) is not int
+        or not 1 <= limit <= 4096
+        or type(seed) is not int
+        or not 0 <= seed < 2**32
+    ):
+        raise AdapterError(
+            "invalid_workload", "Supply a nonempty local prompt, 1–4096 output tokens and an unsigned seed."
+        )
+    if kind != model["kind"]:
+        raise AdapterError("model_mismatch", "The model format does not match the engine.")
+    config = config or {}
+    allowed = {"prefill_step_size"} if kind in {"fixture", "mlx-lm"} else set()
+    if (
+        set(config) - allowed
+        or type(config.get("prefill_step_size", 2048)) is not int
+        or config.get("prefill_step_size", 2048) not in STEPS
+    ):
+        raise AdapterError(
+            "invalid_recipe", "Select an approved prefill size supported by the registered adapter."
+        )
+    effective = {"prefill_step_size": config.get("prefill_step_size", 2048)} if allowed else {}
+    if kind == "fixture":
+        # Controlled, deterministic responses. Every fixture result carries its provenance.
+        value = {128: 0.9, 256: 1.04, 512: 1.12, 1024: 1.06, 2048: 1.0, 4096: 0.98}[
+            effective["prefill_step_size"]
+        ]
+        ids = [(int(digest([prompt, seed, i])[:6], 16) % 30000) for i in range(limit)]
+        metrics = {
+            "decode_tps": 32 * value if limit > 1 else None,
+            "prefill_tps": 110 * value,
+            "peak_memory_bytes": 268435456,
+            "load_ms": 120.0,
+            "ttft_ms": 81.0,
+            "total_ms": 81 + 1000 * (limit - 1) / (32 * value),
+        }
+        result = {
+            "quality": {
+                "token_ids": ids,
+                "token_hash": digest(ids),
+                "generated_tokens": limit,
+                "stop_reason": "length",
+            },
+            "metrics": metrics,
+            "metric_info": _metadata(metrics, "synthetic fixture"),
+            "raw": {"fixture_version": 1},
+            "prompt_tokens": len(prompt.split()),
+            "limitations": ["Synthetic timings are deterministic test controls."],
+        }
+    else:
+        if not hardware_profile()["native_arm64"]:
+            raise AdapterError("unsupported_host", "Run this adapter in native arm64 macOS.")
+        if any(
+            not Path(p).is_file() or stamp(Path(p)) != s["stamp"]
+            for p, s in engine["runtime_files"].items()
+        ):
+            raise AdapterError(
+                "identity_changed", "The registered runtime or one of its dependencies changed."
+            )
+        check_model(model)
+        runtime = engine["runtime"]
+        if kind == "mlxl3":
+            req = {
+                "type": "generate",
+                "request_id": "measurement",
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": limit,
+                "temperature": 0.0,
+                "top_k": 0,
+                "repetition_penalty": 1.0,
+                "reuse_prompt_cache": False,
+                "mcp_enabled": False,
+                "dflash2": False,
+                "mtp": False,
+            }
+            context = min(model.get("context_limit") or 4096, max(4096, limit + 8))
+            low_memory = engine["runtime_info"].get("allocator_cache_limit_supported", False)
+            if low_memory:
+                effective["allocator_cache_mib"] = 0
+            output = execute(
+                [
+                    runtime,
+                    "--registry",
+                    "isolated-registry.json",
+                    "bridge",
+                    model["path"],
+                    "--context-length",
+                    str(context),
+                ],
+                stdin=(json.dumps(req) + "\n").encode(),
+                timeout=deadline - time.monotonic(),
+                cancelled=cancelled,
+                workdir=workdir,
+                guard=True,
+                cpu_sample=_cpu_sample,
+                disable_allocator_cache=low_memory,
+            )
+            result = parse_mlxl3(output, engine["commit"], model["path"], limit)
+            effective.update({"context_length": context, "mtp": False, "dflash2": False, "mcp": False})
+        elif kind == "mlx-lm":
+            info = json.loads(
+                execute(
+                    [runtime, "-I", "-B", str(HARNESS), "version"],
+                    timeout=min(15, deadline - time.monotonic()),
+                    cancelled=cancelled,
+                    workdir=workdir,
+                )
+            )
+            if info != engine["runtime_info"]:
+                raise AdapterError(
+                    "identity_changed", "The installed MLX-LM environment changed after registration."
+                )
+            req = {
+                "model": model["path"],
+                "prompt": prompt,
+                "max_tokens": limit,
+                "seed": seed,
+                "context_limit": model.get("context_limit"),
+                **effective,
+            }
+            output = execute(
+                [runtime, "-I", "-B", str(HARNESS), "run"],
+                stdin=json.dumps(req).encode(),
+                timeout=deadline - time.monotonic(),
+                cancelled=cancelled,
+                workdir=workdir,
+                guard=True,
+                cpu_sample=_cpu_sample,
+            )
+            result = parse_mlx(output, limit)
+        else:
+            raise AdapterError("unknown_engine", "Select a registered adapter.")
+        check_model(model)
+    effective.update(
+        {
+            "temperature": 0,
+            "batch": 1,
+            "concurrency": 1,
+            "max_tokens": limit,
+            "seed": seed,
+            "prompt_cache": "cold",
+            "model_cache": "cold",
+            "process": "fresh",
+            "system_file_cache": "uncontrolled",
+            "chat_template": "engine chat" if kind == "mlxl3" else "raw text",
+        }
+    )
+    result.update(
+        {
+            "schema_version": 1,
+            "fixture": kind == "fixture",
+            "effective_config": effective,
+            "adapter": kind,
+            "engine_commit": engine.get("commit"),
+            "model_fingerprint": model.get("fingerprint"),
+            "workload_digest": digest([prompt, limit, seed]),
+            "runtime_digest": engine.get("runtime_digest"),
+        }
+    )
+    return result

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "metallab"
+version = "0.1.0a1"
+description = "Local inference diagnostics and reproducible experiments for Apple Silicon."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic>=2.10,<3"]
+
+[project.urls]
+Repository = "https://github.com/HENK0O/metallab"
+
+[project.scripts]
+metallab = "metallab.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "httpx>=0.28,<0.29", "ruff>=0.11,<1", "mypy>=1.15,<2", "hatchling==1.27.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/metallab"]
+artifacts = ["src/metallab/static/**"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/web/src", "/web/*.json", "/web/*.ts", "/web/index.html", "/web/public", "/docs", "/tests", "/LICENSE", "/README.md", "/uv.lock"]
+artifacts = ["src/metallab/static/**"]
+
+[tool.ruff]
+line-length = 108
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

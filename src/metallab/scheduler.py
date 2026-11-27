@@ -1,0 +1,519 @@
+"""Single-worker scheduler. SQLite commits precede every measurement dispatch."""
+
+import os
+import threading
+import time
+import uuid
+
+from .store import Problem, digest, encode, now
+from .system import accelerator_lock, pressure_guard
+
+
+class Scheduler:
+    def __init__(self, lab):
+        self.lab, self.s = lab, lab.s
+        self.shutdown = threading.Event()
+        self.thread = threading.Thread(target=self.loop, name="metallab-worker", daemon=True)
+        self.issue = None
+
+    def recover(self):
+        with self.s.transaction() as db:
+            for job in self.s.items(db, "jobs"):
+                if job["status"] in ("preparing", "running", "validating"):
+                    self.s.update(
+                        db,
+                        job["target_id"],
+                        status="interrupted",
+                        reason="Agent stopped during this attempt.",
+                    )
+                    self.lab.end(db, job, "interrupted", "Agent stopped during this attempt.")
+            db.execute("DELETE FROM lease")
+            for session in self.s.items(db, "sessions"):
+                if session["status"] in ("running", "pausing", "paused"):
+                    rid = session.get("active_id")
+                    if rid:
+                        exp = self.s.get(db, rid)
+                        if exp.get("job_id"):
+                            self.lab.cancel(db, exp["job_id"])
+                    self.s.update(db, session["id"], active_id=None)
+                    self.lab.end(
+                        db,
+                        session,
+                        "paused",
+                        "Agent restarted. Resume to consider the next eligible candidate.",
+                    )
+
+    def start(self):
+        self.recover()
+        self.thread.start()
+
+    def close(self):
+        self.shutdown.set()
+        self.thread.join(timeout=12)
+
+    def loop(self):
+        while not self.shutdown.is_set():
+            try:
+                self.connectors()
+                self.plan()
+                worked = self.step()
+                self.issue = None
+            except Exception as exc:  # noqa: BLE001 - persist failures at the job boundary
+                self.issue = f"{type(exc).__name__}: {exc}"[:500]
+                worked = False
+            if not worked:
+                self.shutdown.wait(0.25)
+
+    def connectors(self):
+        """Reserve each explicitly selected call durably before network access."""
+        from . import science
+
+        with self.s.connection() as db:
+            pending = [
+                x
+                for x in self.s.items(db, "sessions", status="running")
+                if x["deadline"] > time.time() + 6 and not x["active_id"]
+            ]
+        for session in pending:
+            for kind, setting in (("public", "public_url"), ("provider", "provider_endpoint")):
+                if not session.get(setting) or session[kind + "_calls"]:
+                    continue
+                try:
+                    fd = accelerator_lock()
+                except BlockingIOError:
+                    return
+                try:
+                    with self.s.transaction() as db:
+                        state = self.s.get(db, session["id"])
+                        if state["status"] != "running" or state[kind + "_calls"]:
+                            continue
+                        self.s.update(db, state["id"], **{kind + "_calls": 1})
+                        self.s.event(
+                            db,
+                            state["id"],
+                            "research",
+                            "Reserved the single authorized " + kind + " request.",
+                        )
+                        run = self.s.get(db, state["run_id"])
+                        engine = self.s.get(db, run["engine_id"])
+                        refs = [
+                            i["id"] for i in self.lab.evidence(db, "prefill", engine["id"]) if i.get("id")
+                        ]
+                    if kind == "public":
+                        note = science.public_note(session[setting], enabled=True)
+                    else:
+                        note = science.local_suggestion(
+                            session[setting],
+                            session["provider_model"],
+                            adapter=engine["kind"],
+                            metric=session["objective"],
+                            allowed=[128, 256, 512, 1024, 4096],
+                            evidence_ids=refs,
+                            enabled=True,
+                        )
+                    with self.s.transaction() as db:
+                        self.s.add(
+                            db,
+                            "evidence",
+                            {**note, "engine_id": engine["id"], "session_id": state["id"]},
+                            {"session": state["id"]},
+                        )
+                        if kind == "provider":
+                            self.s.update(db, state["id"], provider_delta=note["delta"])
+                except (OSError, ValueError) as exc:
+                    with self.s.transaction() as db:
+                        self.s.event(db, session["id"], "research_unavailable", str(exc)[:300])
+                finally:
+                    os.close(fd)
+
+    def plan(self):
+        from . import science
+
+        with self.s.transaction() as db:
+            for session in self.s.items(db, "sessions"):
+                if session["status"] not in ("running", "pausing"):
+                    continue
+                exp = None
+                if session["active_id"]:
+                    exp = self.s.get(db, session["active_id"])
+                    if exp["status"] in ("queued", "preparing", "running", "validating"):
+                        continue
+                    failed = exp["status"] in ("failed", "interrupted")
+                    session = self.s.update(
+                        db,
+                        session["id"],
+                        active_id=None,
+                        failures=session["failures"] + int(failed),
+                        phase="planning",
+                    )
+                    if exp.get("guard"):
+                        self.lab.end(db, session, "paused", exp["reason"])
+                        continue
+                if session["status"] == "pausing":
+                    self.lab.end(db, session, "paused", "Paused at a measurement checkpoint.")
+                    continue
+                reason = None
+                if time.time() >= session["deadline"]:
+                    reason = "Wall-time budget exhausted."
+                elif session["attempts"] >= session["max_candidates"]:
+                    reason = "Candidate budget exhausted."
+                elif session["failures"] >= session["max_failures"]:
+                    reason = "Repeated failures reached the policy limit."
+                elif (
+                    exp
+                    and session["stop_on_target"]
+                    and (exp.get("decision") or {}).get("verdict") == "validated improvement"
+                ):
+                    reason = "Preregistered target reached."
+                if reason:
+                    self.lab.end(db, session, "completed", reason)
+                    continue
+                run = self.s.get(db, session["run_id"])
+                engine = self.s.get(db, run["engine_id"])
+                prior = self.s.items(db, "experiments", run_id=run["id"])
+                history = [
+                    {
+                        **(e.get("hypothesis") or {}),
+                        "delta": e["delta"],
+                        "verdict": (e.get("decision") or {}).get("verdict", e["status"]),
+                    }
+                    for e in prior
+                ]
+                evidence = self.lab.evidence(db, "prefill", engine["id"])
+                scope = {
+                    "run_id": run["id"],
+                    "tree": engine.get("tree"),
+                    "hardware_id": digest(
+                        [run["manifest"]["hardware"].get(k) for k in ("chip", "arch", "os_build")]
+                    ),
+                    "policy": {
+                        k: session.get(k)
+                        for k in (
+                            "objective",
+                            "max_peak_memory_bytes",
+                            "minimum_effect_pct",
+                            "max_ttft_increase_pct",
+                            "max_memory_increase_pct",
+                        )
+                    },
+                    "validation_version": 1,
+                    "engine_id": engine["id"],
+                    "commit": engine.get("commit"),
+                    "model_id": run["model_id"],
+                    "workload_id": run["workload_id"],
+                    "hardware": run["manifest"]["hardware"],
+                    "metrics": run["metrics"],
+                    "effective_config": run.get("effective_config", {}),
+                    "objective": session["objective"],
+                }
+                choices = science.propose(engine["kind"], scope, history, evidence)
+                candidates = [
+                    c
+                    for c in choices
+                    if c.get("eligible", True) and not any(e["delta"] == c["delta"] for e in prior)
+                ]
+                skipped = [
+                    {
+                        "delta": c.get("delta"),
+                        "reason": c.get("reason") or "Already attempted for this baseline.",
+                    }
+                    for c in choices
+                    if c not in candidates
+                ]
+                self.s.update(db, session["id"], skipped=skipped)
+                if not candidates:
+                    self.lab.end(
+                        db, session, "completed", "No eligible hypotheses remain for this baseline."
+                    )
+                    continue
+                choice = next(
+                    (c for c in candidates if c["delta"] == session.get("provider_delta")), candidates[0]
+                )
+                hypothesis = self.s.add(db, "hypotheses", choice, {"session": session["id"]})
+                exp = self.lab.experiment(db, {**session, "delta": choice["delta"]}, session, hypothesis)
+                self.s.update(
+                    db,
+                    session["id"],
+                    attempts=session["attempts"] + 1,
+                    active_id=exp["id"],
+                    phase="screening",
+                )
+                self.s.event(
+                    db, session["id"], "reserved", "Reserved one attempt and queued its frozen plan."
+                )
+
+    def step(self):
+        with self.s.connection() as db:
+            jobs = self.s.items(db, "jobs", status="queued")
+        if not jobs:
+            return False
+        try:
+            fd = accelerator_lock()
+        except BlockingIOError:
+            return False
+        try:
+            with self.s.transaction() as db:
+                job = self.s.get(db, jobs[-1]["id"])
+                if job["status"] != "queued":
+                    return False
+                attempt = uuid.uuid4().hex
+                db.execute("INSERT INTO lease VALUES('accelerator',?,?,?)", (job["id"], attempt, now()))
+                job = self.s.update(db, job["id"], attempt_id=attempt, status="preparing", started_at=now())
+                self.s.event(db, job["id"], "preparing", "Acquired the exclusive measurement lease.")
+            started = time.monotonic()
+            try:
+                self.execute(job)
+                state, reason, guard = "completed", "Execution completed.", False
+            except Exception as exc:  # noqa: BLE001 - persist failures at the job boundary
+                state = "failed"
+                if isinstance(exc, Problem) and exc.code in ("cancelled", "paused", "interrupted"):
+                    state = exc.code if exc.code != "paused" else "interrupted"
+                reason = str(exc)[:1200] or type(exc).__name__
+                guard = getattr(exc, "code", None) in (
+                    "resource_guard",
+                    "memory_pressure",
+                    "disk_pressure",
+                    "thermal_pressure",
+                )
+            with self.s.transaction() as db:
+                self.s.update(db, job["target_id"], status=state, reason=reason, guard=guard)
+                self.s.update(
+                    db,
+                    job["id"],
+                    status=state,
+                    reason=reason,
+                    elapsed_seconds=time.monotonic() - started,
+                    finished_at=now(),
+                )
+                self.s.event(db, job["id"], state, reason)
+                db.execute("DELETE FROM lease WHERE job=?", (job["id"],))
+            return True
+        finally:
+            os.close(fd)
+
+    def execute(self, job):
+        from . import adapters, science
+
+        rid = job["target_id"]
+        with self.s.transaction() as db:
+            target = self.s.get(db, rid)
+            self.s.update(db, job["id"], status="running")
+            self.s.event(db, job["id"], "running", "Started the frozen plan.")
+            if job["kind"] == "index":
+                coverage = science.index_snapshot(db, target["snapshot"])
+                self.s.update(db, rid, coverage=coverage)
+                return
+            self.s.update(db, rid, status="running")
+            run = target if job["kind"] == "baseline" else self.s.get(db, target["run_id"])
+            engine = self.s.get(db, run["engine_id"])
+            model = self.s.get(db, run["model_id"])
+            workload = self.s.get(db, run["workload_id"])
+            sid = target.get("session_id")
+            session = self.s.get(db, sid) if sid else None
+        limit = target.get("plan", {}).get("per_job_seconds", 600)
+        if session:
+            limit = min(limit, session["deadline"] - time.time())
+        deadline = time.monotonic() + limit
+        last_poll = 0.0
+        stopped = None
+
+        def check(force=False):
+            nonlocal last_poll, stopped
+            if stopped:
+                raise stopped
+            if self.shutdown.is_set():
+                raise Problem("interrupted", "Agent stopped at a checkpoint.")
+            if time.monotonic() >= deadline:
+                raise Problem("timeout", "The job or session wall-time budget expired.")
+            if force or time.monotonic() - last_poll > 0.5:
+                last_poll = time.monotonic()
+                with self.s.transaction() as db:
+                    j = self.s.get(db, job["id"])
+                    db.execute("UPDATE lease SET heartbeat=? WHERE job=?", (now(), job["id"]))
+                    if j.get("cancel_requested"):
+                        raise Problem("cancelled", "Cancelled by user.")
+                    if session and self.s.get(db, sid)["status"] == "pausing" and force:
+                        raise Problem("paused", "Session paused at a bounded checkpoint.")
+                issue = pressure_guard(self.s.root)
+                if issue:
+                    raise Problem("resource_guard", issue)
+
+        def cancelled():
+            nonlocal stopped
+            try:
+                check()
+            except Problem as exc:
+                stopped = exc
+                return True
+            return False
+
+        check(True)
+        hardware = adapters.hardware_profile()
+        manifest = {
+            "version": 1,
+            "fixture": run["fixture"],
+            "adapter": engine["kind"],
+            "engine": engine,
+            "model": model,
+            "hardware": hardware,
+            "workload": workload,
+            "clock": "monotonic",
+            "condition": "fresh process and model per trial; OS caches uncontrolled",
+            "quality": "Exact greedy token IDs, output length and stopping reason",
+            "protocol": "paired-v1",
+        }
+        with self.s.transaction() as db:
+            self.s.update(db, rid, manifest=manifest)
+        if job["kind"] == "source_smoke":
+            from .science.worker import run_worker_pair
+
+            approval = target["approval"]
+            result = run_worker_pair(
+                engine["snapshot"],
+                target["review"],
+                self.s.root / "sources",
+                approved_digest=approval["digest"],
+                contract=approval["contract"],
+                model=approval["model"],
+                manifest={
+                    "revision": engine["commit"],
+                    "model_fingerprint": model["fingerprint"],
+                    "workload": workload,
+                    "plan": target["plan"],
+                },
+                wall_seconds=min(480, int(deadline - time.monotonic())),
+            )
+            with self.s.transaction() as db:
+                self.s.artifact(db, result, "source-smoke.json", rid)
+                self.s.update(
+                    db,
+                    rid,
+                    decision={
+                        "phase": "smoke",
+                        "verdict": "incomplete",
+                        "quality": "unverified",
+                        "reasons": [
+                            "Scoped worker smoke pair completed. Independent quality and paired confirmation are required."
+                        ],
+                    },
+                )
+            return
+        scratch = self.s.root / "attempts" / job["attempt_id"]
+        scratch.mkdir(mode=0o700, parents=True)
+
+        def measure(case, delta, side):
+            check(True)
+            spec = dict(workload)
+            if case == "held-out":
+                spec["prompt"] = spec["held_out_prompt"]
+            try:
+                measured = adapters.benchmark(
+                    engine,
+                    model,
+                    spec,
+                    delta,
+                    cancelled=cancelled,
+                    timeout=max(0.1, deadline - time.monotonic()),
+                    workdir=scratch,
+                )
+            except Exception:
+                check(True)
+                raise
+            check()
+            identity = digest(
+                {
+                    "tree": engine.get("tree"),
+                    "runtime": engine.get("runtime_digest"),
+                    "model": model.get("fingerprint"),
+                    "workload": spec,
+                    "hardware": [hardware.get("chip"), hardware.get("arch"), hardware.get("os_build")],
+                    "protocol": manifest["protocol"],
+                }
+            )
+            with self.s.transaction() as db:
+                if session:
+                    usage = self.s.get(db, sid)["consumed_bytes"] + len(encode(measured).encode())
+                    if usage > session["artifact_budget_bytes"]:
+                        raise Problem(
+                            "resource_guard",
+                            "The session reached its artifact budget. Export partial evidence.",
+                        )
+                    self.s.update(db, sid, consumed_bytes=usage)
+                artifact = self.s.artifact(db, measured, f"{case}-{side}.json", rid)
+                row = self.s.add(
+                    db,
+                    "samples",
+                    {
+                        "owner_id": rid,
+                        "case": case,
+                        "side": side,
+                        "metrics": measured["metrics"],
+                        "artifact_id": artifact["id"],
+                        "artifact_sha256": artifact["sha256"],
+                    },
+                    {"owner": rid, "raw": artifact["id"]},
+                )
+            return {
+                **row,
+                "run_id": row["id"],
+                "identity": identity,
+                "quality": measured.get("quality", {}),
+                "effective_config": measured.get("effective_config", {}),
+                "metric_info": measured.get("metric_info", measured.get("provenance", {})),
+            }
+
+        if job["kind"] == "baseline":
+            sample = measure("primary", {}, "baseline")
+            with self.s.transaction() as db:
+                self.s.update(
+                    db,
+                    rid,
+                    metrics=sample["metrics"],
+                    samples=[sample],
+                    quality=sample["quality"],
+                    effective_config=sample["effective_config"],
+                    diagnosis="Phase rates describe this workload. Dispatch traces or a controlled comparison are needed to attribute a bottleneck.",
+                )
+            return
+        plan = {k: v for k, v in target["plan"].items() if k not in ("per_job_seconds", "objective")}
+        if workload["prompt"] == workload["held_out_prompt"]:
+            raise Problem("held_out_required", "Choose a distinct held-out prompt before comparing.")
+        all_pairs = []
+        for phase, count, cases in (
+            ("screening", 2, ["primary"]),
+            ("confirmation", 8, ["primary", "held-out"]),
+        ):
+            current = []
+            with self.s.transaction() as db:
+                if sid:
+                    self.s.update(db, sid, phase=phase)
+                self.s.event(db, job["id"], phase, f"Started {phase} with fresh controls.")
+            for case in cases:
+                for side in ("baseline", "candidate"):
+                    measure(case, {} if side == "baseline" else target["delta"], "warmup-" + side)
+                for order in science.paired_order(count):
+                    pair = {
+                        "case": case,
+                        "phase": phase,
+                        "held_out": case == "held-out",
+                        "order": order,
+                        "valid": True,
+                    }
+                    for side in order:
+                        pair[side] = measure(case, {} if side == "baseline" else target["delta"], side)
+                    current.append(pair)
+                    all_pairs.append(pair)
+                    with self.s.transaction() as db:
+                        self.s.update(db, rid, pairs=all_pairs)
+                        self.s.event(db, job["id"], phase, f"Saved {case} pair {len(current)}.")
+            phase_plan = {
+                **plan,
+                "required_cases": cases,
+                "held_out_cases": ["held-out"] if phase == "confirmation" else [],
+            }
+            decision = science.compare(current, phase_plan, phase)
+            with self.s.transaction() as db:
+                self.s.update(db, rid, decision=decision, **{phase: decision})
+                self.s.event(db, job["id"], "validating", decision["verdict"])
+            if decision["verdict"] != "promising":
+                break

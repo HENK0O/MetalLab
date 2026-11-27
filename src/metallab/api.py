@@ -1,0 +1,370 @@
+"""Loopback HTTP boundary for the local controller."""
+
+import asyncio
+import hmac
+import json
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import contracts as c
+from . import reports
+from .lab import Lab
+from .scheduler import Scheduler
+from .store import Problem, Store
+
+
+def problem(code, message, status):
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+
+class Credentials:
+    def __init__(self):
+        self.cli = secrets.token_urlsafe(40)
+        self.tickets = {}
+        self.sessions = {}
+
+    def issue(self):
+        now = time.monotonic()
+        self.tickets = {k: v for k, v in self.tickets.items() if v > now}
+        token = secrets.token_urlsafe(32)
+        self.tickets[token] = now + 90
+        return token
+
+
+def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None):
+    store = Store(root)
+    lab = Lab(store)
+    worker = Scheduler(lab)
+    auth = credentials or Credentials()
+    hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+    cookie = f"metallab_{port}"
+
+    @asynccontextmanager
+    async def lifetime(app):
+        if fixture:
+            lab.fixture()
+        worker.start()
+        try:
+            yield
+        finally:
+            worker.close()
+
+    app = FastAPI(title="MetalLab", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifetime)
+    app.state.lab, app.state.auth, app.state.worker = lab, auth, worker
+
+    @app.middleware("http")
+    async def protect(req: Request, next_handler):
+        host = req.headers.get("host", "")
+        if host not in hosts:
+            return problem("invalid_host", "Use the loopback address printed by the agent.", 403)
+        origin = req.headers.get("origin")
+        if origin and origin != "http://" + host:
+            return problem("invalid_origin", "Open the workspace on the agent's own origin.", 403)
+        mut = req.method not in ("GET", "HEAD")
+        if mut:
+            length = req.headers.get("content-length", "")
+            if (
+                not length.isdecimal()
+                or len(length) > 8
+                or int(length) > 1024 * 1024
+                or req.headers.get("transfer-encoding")
+            ):
+                return problem("body_limit", "Submit a bounded JSON request of at most 1 MiB.", 413)
+        cli = hmac.compare_digest(
+            req.headers.get("authorization", "").encode(), ("Bearer " + auth.cli).encode()
+        )
+        session = auth.sessions.get(req.cookies.get(cookie, ""))
+        valid = session and session[1] > time.monotonic()
+        req.state.cli = cli
+        if req.url.path.startswith("/api/"):
+            exchange = req.url.path == "/api/v1/auth/exchange"
+            if not exchange and not cli and not valid:
+                return problem(
+                    "authentication_required",
+                    "Open the browser from the CLI or enter a fresh one-time token.",
+                    401,
+                )
+            if (
+                mut
+                and not cli
+                and (
+                    origin != "http://" + host
+                    or (
+                        not exchange
+                        and (
+                            not session
+                            or not hmac.compare_digest(
+                                req.headers.get("x-csrf-token", "").encode(), session[0].encode()
+                            )
+                        )
+                    )
+                )
+            ):
+                return problem("csrf_failed", "Reload the workspace and resubmit from the local app.", 403)
+        response = await next_handler(req)
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+            }
+        )
+        return response
+
+    @app.exception_handler(Problem)
+    async def domain_error(req, exc):
+        return problem(exc.code, exc.message, exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(req, exc):
+        first = exc.errors()[0]
+        field = ".".join(str(x) for x in first["loc"] if x != "body")
+        return problem("invalid_input", f"{field or 'Request'}: {first['msg']}", 422)
+
+    @app.exception_handler(ValueError)
+    @app.exception_handler(OSError)
+    async def preflight_error(req, exc):
+        return problem(getattr(exc, "code", "preflight_failed"), str(exc)[:1200], 400)
+
+    prefix = "/api/v1"
+
+    @app.post(prefix + "/auth/ticket")
+    def ticket(req: Request):
+        if not req.state.cli:
+            raise Problem("cli_only", "Use metallab browser to request a one-time ticket.", 403)
+        return {"token": auth.issue()}
+
+    @app.post(prefix + "/auth/exchange")
+    async def exchange(data: c.Exchange):
+        if auth.tickets.pop(data.token, 0) <= time.monotonic():
+            raise Problem("expired_token", "Generate a new one-time token with metallab browser.", 401)
+        identifier, csrf = secrets.token_urlsafe(40), secrets.token_urlsafe(32)
+        auth.sessions = {k: v for k, v in auth.sessions.items() if v[1] > time.monotonic()}
+        auth.sessions[identifier] = (csrf, time.monotonic() + 43200)
+        res = JSONResponse({"csrf": csrf})
+        res.set_cookie(cookie, identifier, httponly=True, samesite="strict", path="/", max_age=43200)
+        return res
+
+    @app.get(prefix + "/auth/session")
+    def browser_session(req: Request):
+        info = auth.sessions.get(req.cookies.get(cookie))
+        return {"csrf": info[0] if info else None}
+
+    @app.get(prefix + "/state")
+    def state():
+        result = lab.state()
+        result["capabilities"]["scheduler_error"] = worker.issue
+        return result
+
+    @app.post(prefix + "/fixture")
+    def create_fixture():
+        lab.fixture()
+        return state()
+
+    def submission(req, data, func):
+        body = data.model_dump()
+        return store.submit(
+            req.headers.get("idempotency-key"), [req.url.path, body], lambda db: func(db, body)
+        )
+
+    @app.post(prefix + "/engines")
+    def engine(req: Request, data: c.EngineInput):
+        return submission(req, data, lab.engine)
+
+    @app.post(prefix + "/models")
+    def model(req: Request, data: c.ModelInput):
+        return submission(req, data, lab.model)
+
+    @app.post(prefix + "/workloads")
+    def workload(req: Request, data: c.WorkloadInput):
+        return submission(req, data, lambda db, body: store.add(db, "workloads", body))
+
+    @app.post(prefix + "/baselines")
+    def baseline(req: Request, data: c.BaselineInput):
+        return submission(req, data, lab.baseline)
+
+    @app.post(prefix + "/experiments")
+    def experiment(req: Request, data: c.ExperimentInput):
+        return submission(req, data, lab.experiment)
+
+    @app.post(prefix + "/sessions")
+    def start_session(req: Request, data: c.SessionInput):
+        return submission(req, data, lab.session)
+
+    @app.post(prefix + "/sessions/{rid}/{action}")
+    def session_control(req: Request, rid: str, action: Literal["pause", "resume", "stop"]):
+        return store.submit(
+            req.headers.get("idempotency-key"), [rid, action], lambda db: lab.control(db, rid, action)
+        )
+
+    @app.post(prefix + "/jobs/{rid}/cancel")
+    def cancel(req: Request, rid: str):
+        return store.submit(
+            req.headers.get("idempotency-key"), [rid, "cancel"], lambda db: lab.cancel(db, rid)
+        )
+
+    @app.post(prefix + "/experiments/{rid}/approve")
+    def approve(req: Request, rid: str, approval: c.Approval):
+        from .science import worker_capability
+
+        def authorize(db):
+            obj = store.get(db, rid, "experiments")
+            if not obj.get("patch") or obj["status"] not in ("awaiting_approval", "worker_unavailable"):
+                raise Problem("not_pending", "Select a source proposal awaiting approval.", 409)
+            cap = worker_capability()
+            if not cap.get("enrolled"):
+                return store.update(db, rid, status="worker_unavailable", reason=cap["reason"])
+            if approval.digest != obj["review"]["sha256"] or not approval.contract or not approval.model:
+                raise Problem(
+                    "exact_approval_required",
+                    "Review the canonical patch and supply its digest, enrolled contract and model alias.",
+                    409,
+                )
+            job = lab.job(db, "source_smoke", rid)
+            store.event(
+                db, rid, "queued", "Exact patch digest approved for a supervised native smoke pair."
+            )
+            return store.update(db, rid, approval=approval.model_dump(), status="queued", job_id=job["id"])
+
+        return store.submit(req.headers.get("idempotency-key"), [rid, approval.model_dump()], authorize)
+
+    @app.get(prefix + "/experiments/{rid}/patch")
+    def patch(rid: str):
+        with store.connection() as db:
+            obj = store.get(db, rid, "experiments")
+        if not obj.get("patch"):
+            raise Problem("patch_unavailable", "This experiment has no source patch.", 404)
+        return Response(
+            obj["patch"],
+            media_type="text/x-diff",
+            headers={"Content-Disposition": 'attachment; filename="candidate.patch"'},
+        )
+
+    @app.post(prefix + "/evidence")
+    def add_note(req: Request, data: c.Note):
+        def save(db, body):
+            store.get(db, body["engine_id"], "engines")
+            return store.add(
+                db,
+                "evidence",
+                {**body, "kind": "local note", "confidence": "Unverified external claim"},
+                {"engine": body["engine_id"]},
+            )
+
+        return submission(req, data, save)
+
+    @app.get(prefix + "/evidence")
+    def evidence(q: str = Query("", max_length=200), engine_id: str | None = None):
+        with store.connection() as db:
+            return {"items": lab.evidence(db, q, engine_id)}
+
+    @app.get(prefix + "/events")
+    async def stream(req: Request, after: int = Query(0, ge=0)):
+        try:
+            cursor = max(after, int(req.headers.get("last-event-id", "0")))
+        except ValueError:
+            raise Problem("invalid_cursor", "Use a numeric event cursor.")
+
+        async def events():
+            nonlocal cursor
+            yield ": connected\n\n"
+            count = 0
+            while not await req.is_disconnected():
+                if (
+                    not req.state.cli
+                    and auth.sessions.get(req.cookies.get(cookie, ""), ("", 0))[1] <= time.monotonic()
+                ):
+                    return
+                for event in store.events(cursor):
+                    cursor = event["id"]
+                    yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+                count += 1
+                if count % 40 == 0:
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(0.25)
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    @app.get(prefix + "/artifacts/{rid}")
+    def artifact(rid: str):
+        with store.connection() as db:
+            item = store.get(db, rid, "artifacts")
+        return Response(
+            store.artifact_bytes(item),
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="measurement.json"'},
+        )
+
+    @app.get(prefix + "/exports/{rid}")
+    def export(rid: str, format: Literal["json", "markdown", "zip"] = "json"):
+        data = reports.bundle(store, rid)
+        if format == "json":
+            return data
+        if format == "markdown":
+            return Response(reports.markdown(data), media_type="text/markdown")
+        return Response(
+            reports.archive(data),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="metallab-{rid}.zip"'},
+        )
+
+    @app.get(prefix + "/capabilities")
+    def capabilities():
+        from .adapters import hardware_profile
+
+        return {**state()["capabilities"], "hardware": hardware_profile()}
+
+    @app.post(prefix + "/shutdown")
+    def stop_agent(req: Request):
+        if not req.state.cli or not shutdown:
+            raise Problem("cli_only", "Use metallab stop to stop the local agent.", 403)
+        shutdown()
+        return {"status": "stopping"}
+
+    @app.get(prefix + "/{kind}/{rid}")
+    def detail(
+        kind: Literal["runs", "sessions", "experiments", "jobs", "engines", "models", "workloads"], rid: str
+    ):
+        with store.connection() as db:
+            item = store.get(db, rid, kind)
+            item["events"] = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM event WHERE target=? OR target IN (SELECT child FROM edge WHERE parent=?) ORDER BY id",
+                    (rid, rid),
+                )
+            ]
+            return item
+
+    @app.get(prefix + "/{kind}")
+    def collection(
+        kind: Literal[
+            "runs", "sessions", "experiments", "jobs", "engines", "models", "workloads", "hypotheses"
+        ],
+    ):
+        with store.connection() as db:
+            return {"items": store.items(db, kind)}
+
+    static = Path(__file__).with_name("static")
+    if static.is_dir():
+        app.mount("/", StaticFiles(directory=static, html=True), name="web")
+    else:
+
+        @app.get("/")
+        def build_ui():
+            return Response(
+                "Build the web application with npm ci and npm run build in web/, then restart the agent.",
+                status_code=503,
+            )
+
+    return app

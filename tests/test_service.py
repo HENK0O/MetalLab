@@ -1,0 +1,152 @@
+import hashlib
+import io
+import json
+import os
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from metallab.api import make_app
+from metallab.contracts import SessionInput
+from metallab.lab import Lab
+from metallab.reports import archive, bundle
+from metallab.scheduler import Scheduler
+from metallab.store import Problem, Store
+from metallab.system import accelerator_lock
+
+
+def make_lab(root):
+    lab = Lab(Store(root))
+    lab.fixture()
+    worker = Scheduler(lab)
+    return lab, worker
+
+
+def test_loopback_host_origin_ticket_csrf_and_artifacts(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    endpoint = "/api/v1"
+    assert client.get(endpoint + "/state").status_code == 401
+    assert client.get(endpoint + "/state", headers={"host": "rebinding.invalid:8765"}).status_code == 403
+    assert client.get(endpoint + "/artifacts/unknown").status_code == 401
+    origin = {"origin": "http://127.0.0.1:8765"}
+    ticket = {"token": app.state.auth.issue()}
+    assert (
+        client.post(
+            endpoint + "/auth/exchange", json=ticket, headers={"origin": "https://elsewhere.invalid"}
+        ).status_code
+        == 403
+    )
+    res = client.post(endpoint + "/auth/exchange", json=ticket, headers=origin)
+    assert res.is_success and "HttpOnly" in res.headers["set-cookie"]
+    assert client.post(endpoint + "/auth/exchange", json=ticket, headers=origin).status_code == 401
+    assert client.get(endpoint + "/state").json()["runs"] == []
+    assert client.post(endpoint + "/fixture", json={}, headers=origin).status_code == 403
+    assert client.post(
+        endpoint + "/fixture", json={}, headers={**origin, "X-CSRF-Token": res.json()["csrf"]}
+    ).is_success
+
+
+def test_submission_and_restart(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={"Authorization": "Bearer " + app.state.auth.cli}
+    )
+    lab = app.state.lab
+    lab.fixture()
+    run = lab.state()["runs"][0]
+    inputs = {k: run[k] for k in ("engine_id", "model_id", "workload_id")}
+    first = client.post("/api/v1/baselines", json=inputs, headers={"Idempotency-Key": "trial1"})
+    second = client.post("/api/v1/baselines", json=inputs, headers={"Idempotency-Key": "trial1"})
+    assert first.is_success and first.json() == second.json()
+    changed = client.post(
+        "/api/v1/baselines", json={**inputs, "model_id": "different"}, headers={"Idempotency-Key": "trial1"}
+    )
+    assert changed.status_code == 409
+    with lab.s.transaction() as db:
+        lab.s.update(db, first.json()["id"], status="running")
+    Scheduler(Lab(Store(tmp_path))).recover()
+    events = lab.s.events()
+    assert events[-1]["state"] == "interrupted"
+    assert lab.s.events(events[-2]["id"]) == events[-1:]
+
+
+def test_bounded_search_and_redacted_export(tmp_path, monkeypatch):
+    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    lab, worker = make_lab(tmp_path)
+    assert worker.step()
+    state = lab.state()
+    run = state["runs"][0]
+    assert run["status"] == "completed", run.get("reason")
+    with lab.s.transaction() as db:
+        session = lab.session(db, SessionInput(run_id=run["id"], max_candidates=3).model_dump())
+    for _ in range(4):
+        worker.plan()
+        worker.step()
+    state = lab.state()
+    result = state["sessions"][0]
+    assert result["status"] == "completed" and result["attempts"] == 3
+    assert len({e["delta"]["prefill_step_size"] for e in state["experiments"]}) == 3
+    assert all(e["decision"] for e in state["experiments"])
+    report = bundle(lab.s, session["id"])
+    assert report["fixture"] and len(report["experiments"]) == 3
+    assert run["manifest"]["workload"]["prompt"] not in json.dumps(report)
+    assert str(tmp_path) not in json.dumps(report)
+    with zipfile.ZipFile(io.BytesIO(archive(report))) as z:
+        for line in z.read("SHA256SUMS").decode().splitlines():
+            sha, name = line.split("  ")
+            assert hashlib.sha256(z.read(name)).hexdigest() == sha
+
+
+def test_reservations_survive_pause_restart_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    lab, worker = make_lab(tmp_path)
+    worker.step()
+    with lab.s.transaction() as db:
+        run = lab.s.items(db, "runs")[0]
+        session = lab.session(db, SessionInput(run_id=run["id"]).model_dump())
+    worker.plan()
+    worker.recover()
+    with lab.s.transaction() as db:
+        row = lab.s.get(db, session["id"])
+        assert row["status"] == "paused" and row["attempts"] == 1
+        lab.control(db, row["id"], "resume")
+        lab.control(db, row["id"], "stop")
+        with pytest.raises(Problem):
+            lab.control(db, row["id"], "resume")
+    worker.plan()
+    assert lab.state()["sessions"][0]["status"] == "stopped"
+
+
+def test_resource_guard_and_gpu_exclusivity(tmp_path, monkeypatch):
+    lab, worker = make_lab(tmp_path)
+    fd = accelerator_lock()
+    try:
+        assert not worker.step()
+        assert lab.state()["jobs"][0]["status"] == "queued"
+    finally:
+        os.close(fd)
+    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: "Disk is full.")
+    worker.step()
+    run = lab.state()["runs"][0]
+    assert run["guard"] and run["status"] == "failed"
+    assert not lab.state()["artifacts"]
+
+
+def test_atomic_artifact_integrity(tmp_path, monkeypatch):
+    lab, _ = make_lab(tmp_path)
+    run = lab.state()["runs"][0]
+    with lab.s.transaction() as db:
+        item = lab.s.artifact(db, {"v": 1}, "test.json", run["id"])
+    (lab.s.files / item["sha256"]).write_bytes(b"corrupt")
+    with pytest.raises(Problem):
+        lab.s.artifact_bytes(item)
+
+    def interrupt(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", interrupt)
+    with pytest.raises(OSError), lab.s.transaction() as db:
+        lab.s.artifact(db, {"v": 2}, "partial.json", run["id"])
+    assert len(lab.state()["artifacts"]) == 1

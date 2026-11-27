@@ -1,0 +1,100 @@
+"""Validated requests. Only registered adapter settings reach an engine."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
+
+
+class EngineInput(Input):
+    adapter: Literal["mlxl3", "mlx-lm"]
+    path: str = Field(min_length=1, max_length=4096)
+    revision: str = Field(default="HEAD", min_length=1, max_length=200)
+    executable: str | None = Field(default=None, max_length=4096)
+
+
+class ModelInput(Input):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class WorkloadInput(Input):
+    name: str = Field(min_length=1, max_length=100)
+    prompt: str = Field(min_length=1, max_length=131072)
+    max_tokens: int = Field(default=32, ge=1, le=4096)
+    seed: int = Field(default=0, ge=0, le=2147483647)
+    held_out_prompt: str = Field(
+        default="List the first three prime numbers.", min_length=1, max_length=131072
+    )
+
+
+class BaselineInput(Input):
+    engine_id: str
+    model_id: str
+    workload_id: str
+
+
+class Plan(Input):
+    objective: Literal["decode_tps", "prefill_tps"] = "decode_tps"
+    minimum_effect_pct: float = Field(default=5, ge=0, le=1000)
+    max_ttft_increase_pct: float = Field(default=3, ge=0, le=100)
+    max_memory_increase_pct: float = Field(default=2, ge=0, le=100)
+    max_peak_memory_bytes: int | None = Field(default=None, ge=1)
+    per_job_seconds: int = Field(default=600, ge=5, le=86400)
+
+
+class ExperimentInput(Plan):
+    run_id: str
+    delta: dict[str, int] = Field(default_factory=dict)
+    patch: str | None = Field(default=None, min_length=1, max_length=65536)
+    allowed_paths: list[str] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode="after")
+    def check_change(self):
+        if self.patch:
+            if self.delta or not self.allowed_paths:
+                raise ValueError("Supply a scoped patch and its allowed paths.")
+        elif (
+            len(self.delta) != 1
+            or "prefill_step_size" not in self.delta
+            or self.delta["prefill_step_size"] not in (128, 256, 512, 1024, 2048, 4096)
+        ):
+            raise ValueError("Select one supported prefill step size.")
+        return self
+
+
+class SessionInput(Plan):
+    run_id: str
+    max_candidates: int = Field(default=3, ge=1, le=100)
+    wall_seconds: int = Field(default=1800, ge=5, le=86400)
+    artifact_budget_bytes: int = Field(default=128 * 1024 * 1024, ge=1024, le=2**31)
+    public_url: str | None = Field(default=None, max_length=512)
+    provider_endpoint: str | None = Field(default=None, max_length=200)
+    provider_model: str | None = Field(default=None, max_length=100)
+    stop_on_target: bool = False
+
+    @model_validator(mode="after")
+    def connector_pair(self):
+        if bool(self.provider_endpoint) != bool(self.provider_model):
+            raise ValueError("Supply both a local provider endpoint and its model alias.")
+        return self
+
+    max_failures: int = Field(default=2, ge=1, le=10)
+
+
+class Exchange(Input):
+    token: str = Field(min_length=16, max_length=200)
+
+
+class Note(Input):
+    engine_id: str
+    title: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=32768)
+
+
+class Approval(Input):
+    digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    contract: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    model: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")

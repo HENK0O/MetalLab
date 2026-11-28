@@ -53,6 +53,13 @@ class InvestigationInput(Input):
     research: ResearchInput | None = None
     model_path: str = Field(min_length=1, max_length=4096)
     engine_id: str | None = Field(default=None, min_length=1, max_length=64)
+    engine_selection: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_engine_selection(self):
+        if self.engine_selection and (self.research is None or self.engine_id or self.research.checkout):
+            raise ValueError("An automatic engine selection applies to research without a manual engine.")
+        return self
 
 
 class WorkloadInput(Input):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { connectedCheckout, useEngineConnection } from "./engine-connection";
+import { useEngineConnection } from "./engine-connection";
 import { ActionForm, Details, Failure, Properties } from "./components";
 import { errorText, link, request, string, submit, title } from "./api";
 import type { Entry, ObjectData, Refresh, Workspace } from "./api";
@@ -9,6 +9,26 @@ interface DesktopProfile {
   label?: string;
   values?: ObjectData;
   limitations?: string[];
+}
+interface SourcePreview {
+  status:
+    | "matched"
+    | "source_missing"
+    | "runtime_missing"
+    | "runtime_changed"
+    | "unsupported";
+  adapter: string | null;
+  name: string | null;
+  path: string | null;
+  revision: string | null;
+  executable: string | null;
+  engine_id: string | null;
+  selection: string | null;
+  reason: string;
+}
+interface EnginePreview {
+  desktop: DesktopProfile;
+  source: SourcePreview;
 }
 const objectiveLabels: Record<string, string> = {
   decode_tps: "Decode throughput (tok/s)",
@@ -99,62 +119,78 @@ export function ResearchAgentLaunch({
   canRun?: boolean;
   refresh: Refresh;
 }) {
-  const { resolveEngine, openRepository } = useEngineConnection();
+  const { resolveEngine, openRepository, restoreAutomaticSource } =
+    useEngineConnection();
   const original = workspace.engines.find((e) => e.id === previous?.engine_id);
-  const selectedEngine = resolveEngine(adapter, original);
-  const source = selectedEngine?.id;
-  const checkout = connectedCheckout(selectedEngine);
+  const manualEngine = resolveEngine(adapter);
+  const manualId = manualEngine?.id;
   const [preview, setPreview] = useState<{
     key: string;
-    desktop?: DesktopProfile;
+    result?: EnginePreview;
     error?: string;
   }>();
   const [retry, setRetry] = useState(0);
-  const previewKey = JSON.stringify([modelPath, source, retry]);
-  const desktop = preview?.key === previewKey ? preview.desktop : undefined;
+  const previewKey = JSON.stringify([modelPath, manualId, retry]);
+  const result = preview?.key === previewKey ? preview.result : undefined;
+  const desktop = result?.desktop;
+  const found = result?.source;
   const error = preview?.key === previewKey ? preview.error : undefined;
   const [override, setOverride] = useState<{
     engine?: string;
     value: "desktop" | "controlled";
   }>();
   const choice =
-    override && override.engine === source ? override.value : "auto";
+    override && override.engine === manualId ? override.value : "auto";
   const lastRun = previous
     ? workspace.runs.find((r) => r.id === previous.run_id)
     : undefined;
   const mlx = adapter === "mlxl3";
   useEffect(() => {
-    if (!mlx) return;
+    if (!modelPath) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ model_path: modelPath });
-    if (source) query.set("engine_id", source);
-    request<{ desktop: DesktopProfile }>("/research-profiles?" + query, {
+    if (manualId) query.set("engine_id", manualId);
+    request<EnginePreview>("/research-profiles?" + query, {
       signal: abort.signal,
     })
       .then((r) => {
-        if (!abort.signal.aborted)
-          setPreview({ key: previewKey, desktop: r.desktop });
+        if (!abort.signal.aborted) setPreview({ key: previewKey, result: r });
       })
       .catch((e) => {
         if (!abort.signal.aborted)
           setPreview({ key: previewKey, error: errorText(e) });
       });
     return () => abort.abort();
-  }, [modelPath, mlx, previewKey, source]);
-  const displayAdapter = adapter || string(selectedEngine?.kind);
+  }, [modelPath, previewKey, manualId]);
+  const displayAdapter = adapter || string(manualEngine?.kind);
   const engineName =
     displayAdapter === "mlxl3"
       ? "MLXL3"
       : displayAdapter === "mlx-lm"
         ? "MLX-LM"
         : "";
-  const runtime = string(selectedEngine?.runtime);
+  const runtime = string(found?.executable, string(manualEngine?.runtime));
   const runtimeLabel =
     engineName === "MLXL3" &&
     runtime.endsWith("/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3")
       ? "MLXL3 Desktop"
       : engineName;
-  const needsConnection = !checkout && (!modelPath || !!engineName);
+  const matched =
+    found?.status === "matched" && !!(manualId || found.selection);
+  let sourceStatus = "Choose a supported model";
+  if (modelPath && engineName) {
+    if (matched) sourceStatus = engineName + " source connected";
+    else if (error || (result && !found))
+      sourceStatus = "Could not verify source. Open Configuration to retry.";
+    else if (!found) sourceStatus = "Finding matching source…";
+    else if (found.status === "runtime_missing")
+      sourceStatus = "Runtime unavailable. Check Configuration.";
+    else if (found.status === "runtime_changed")
+      sourceStatus = "Runtime changed. Recheck the source in Configuration.";
+    else
+      sourceStatus =
+        "No matching source found. Open Configuration to choose one.";
+  }
   const canUseProfile = !!modelPath && !!engineName;
   const savedSettings =
     desktop?.label?.toLowerCase().includes("desktop") ?? false;
@@ -178,21 +214,11 @@ export function ResearchAgentLaunch({
   return (
     <section aria-label="Optimization agent" className="research-launch">
       <ActionForm
-        button={needsConnection ? "Connect repository" : "Find optimizations"}
-        pendingLabel={
-          needsConnection
-            ? "Opening repository…"
-            : "Starting optimization agent…"
-        }
-        disabled={
-          !needsConnection &&
-          (disabled || desktopUnavailable || !modelPath || !canRun)
-        }
+        button="Find optimizations"
+        pendingLabel="Starting optimization agent…"
+        disabled={disabled || desktopUnavailable || !canRun || !matched}
         onRun={async (data, key) => {
-          if (needsConnection) {
-            openRepository(adapter || undefined);
-            return;
-          }
+          if (!matched) return;
           const research: ObjectData = {
             objective: data.get("objective"),
             ...(choice === "auto" ? {} : { profile: choice }),
@@ -211,20 +237,33 @@ export function ResearchAgentLaunch({
           }
           if (data.get("max_tokens"))
             research.max_tokens = Number(data.get("max_tokens"));
-          const result = await submit<Entry>(
-            "/investigations",
-            {
-              model_path: modelPath,
-              ...(source ? { engine_id: source } : {}),
-              research,
-            },
-            key,
-          );
+          let investigation: Entry;
+          try {
+            investigation = await submit<Entry>(
+              "/investigations",
+              {
+                model_path: modelPath,
+                ...(manualId
+                  ? { engine_id: manualId }
+                  : { engine_selection: found?.selection }),
+                research,
+              },
+              key,
+            );
+          } catch (cause) {
+            setRetry((n) => n + 1);
+            throw cause;
+          }
           await refresh();
-          location.hash = link("Setup", result.id);
+          location.hash = link("Setup", investigation.id);
         }}
       >
-        <input type="hidden" name="engine_id" value={source ?? ""} />
+        <input type="hidden" name="engine_id" value={manualId ?? ""} />
+        <input
+          type="hidden"
+          name="engine_selection"
+          value={manualId ? "" : (found?.selection ?? "")}
+        />
         <div className="model-configuration-rows">
           <div className="configuration-row">
             <span>Runtime</span>
@@ -241,161 +280,156 @@ export function ResearchAgentLaunch({
             aria-label="Engine source"
           >
             <span>Engine source</span>
-            <div className="configuration-source">
-              {checkout ? (
-                <>
-                  <strong>{engineName} source connected</strong>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => openRepository(displayAdapter)}
-                  >
-                    Change source
-                  </button>
-                </>
+            <div className="configuration-source" role="status">
+              {matched ? (
+                <strong>{sourceStatus}</strong>
               ) : (
-                <>
-                  <span>
-                    {engineName || !modelPath
-                      ? "No source connected"
-                      : "Choose a supported model"}
-                  </span>
-                </>
+                <span>{sourceStatus}</span>
               )}
             </div>
           </div>
         </div>
-        {(!!modelPath || !!selectedEngine) && (
-          <details className="plan-options launch-options">
-            <summary>Configuration</summary>
-            <Properties
-              value={{
-                ...(modelPath ? { model_folder: modelPath } : {}),
-                ...(engineName
-                  ? {
-                      executable:
-                        runtime || "Matching executable detected at launch",
-                    }
-                  : {}),
-                ...(checkout
-                  ? { checkout, commit: selectedEngine?.commit }
-                  : {}),
-                ...(canUseProfile ? { profile_preview: profilePreview } : {}),
-              }}
-            />
-            {!needsConnection && canUseProfile && (
-              <>
-                {lastRun && (
-                  <details className="plan-options">
-                    <summary>Previous baseline configuration</summary>
-                    <Properties
-                      value={{
-                        engine: title(original),
-                        commit: original?.commit,
-                        runtime: original?.runtime,
-                        settings: lastRun.effective_config ?? "Unavailable",
-                      }}
-                    />
-                  </details>
-                )}
-                <div className="fields">
-                  <label>
-                    Baseline profile
-                    <select
-                      name="profile"
-                      aria-label="Baseline profile"
-                      value={choice}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setOverride(
-                          value === "desktop" || value === "controlled"
-                            ? { engine: source, value }
-                            : undefined,
-                        );
-                      }}
-                    >
-                      <option value="auto">Automatic</option>
-                      {mlx && (desktop?.available || requiresDesktop) && (
-                        <option value="desktop" disabled={!desktop?.available}>
-                          {importedLabel}
-                        </option>
-                      )}
-                      <option value="controlled">Controlled benchmark</option>
-                    </select>
-                  </label>
-                  <label>
-                    Optimization objective
-                    <select
-                      aria-label="Optimization objective"
-                      name="objective"
-                      defaultValue="decode_tps"
-                    >
-                      {Object.entries(objectiveLabels).map(([id, label]) => (
-                        <option key={id} value={id}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                {error && (
-                  <>
-                    <Failure message={error} />
-                    <div>
-                      <button
-                        type="button"
-                        className="secondary"
-                        onClick={() => setRetry((r) => r + 1)}
-                      >
-                        Retry profile detection
-                      </button>
-                    </div>
-                  </>
-                )}
-                {choice !== "controlled" &&
-                  desktop?.available &&
-                  desktop.values && (
-                    <Details
-                      label="Imported baseline settings"
-                      value={desktop.values}
-                    />
-                  )}
-                {desktop?.limitations?.map((s, i) => (
-                  <p className="note" key={i}>
-                    {s}
-                  </p>
-                ))}
-                <details className="plan-options">
-                  <summary>Goal and workload</summary>
-                  <label>
-                    Research goal
-                    <textarea
-                      name="goal"
-                      maxLength={600}
-                      rows={2}
-                      placeholder="Investigate low decode throughput for this model."
-                    />
-                  </label>
-                  <label>
-                    Benchmark prompt <small>optional</small>
-                    <textarea name="prompt" rows={2} maxLength={16384} />
-                  </label>
-                  <label>
-                    Maximum new tokens <small>optional</small>
-                    <input
-                      name="max_tokens"
-                      type="number"
-                      min="1"
-                      max="512"
-                      placeholder="64"
-                    />
-                  </label>
-                </details>
-                <ResearchSources />
-              </>
+        <details className="plan-options launch-options">
+          <summary>Configuration</summary>
+          <div className="manual-source-actions">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                openRepository(engineName ? displayAdapter : undefined)
+              }
+            >
+              Choose source manually
+            </button>
+            {manualId && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => restoreAutomaticSource(displayAdapter)}
+              >
+                Use automatic source
+              </button>
             )}
-          </details>
-        )}
+            {modelPath && engineName && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setRetry((n) => n + 1)}
+              >
+                Recheck source
+              </button>
+            )}
+          </div>
+          <Properties
+            value={{
+              source_selection: manualId ? "Manual" : "Automatic",
+              ...(modelPath ? { model_folder: modelPath } : {}),
+              ...(runtime ? { executable: runtime } : {}),
+              ...(found?.path ? { checkout: found.path } : {}),
+              ...(found?.revision ? { commit: found.revision } : {}),
+              ...(canUseProfile ? { profile_preview: profilePreview } : {}),
+            }}
+          />
+          {error && <Failure message={error} />}
+          {!matched && found?.reason && <p className="note">{found.reason}</p>}
+          {canUseProfile && (
+            <>
+              {lastRun && (
+                <details className="plan-options">
+                  <summary>Previous baseline configuration</summary>
+                  <Properties
+                    value={{
+                      engine: title(original),
+                      commit: original?.commit,
+                      runtime: original?.runtime,
+                      settings: lastRun.effective_config ?? "Unavailable",
+                    }}
+                  />
+                </details>
+              )}
+              <div className="fields">
+                <label>
+                  Baseline profile
+                  <select
+                    name="profile"
+                    aria-label="Baseline profile"
+                    value={choice}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setOverride(
+                        value === "desktop" || value === "controlled"
+                          ? { engine: manualId, value }
+                          : undefined,
+                      );
+                    }}
+                  >
+                    <option value="auto">Automatic</option>
+                    {mlx && (desktop?.available || requiresDesktop) && (
+                      <option value="desktop" disabled={!desktop?.available}>
+                        {importedLabel}
+                      </option>
+                    )}
+                    <option value="controlled">Controlled benchmark</option>
+                  </select>
+                </label>
+                <label>
+                  Optimization objective
+                  <select
+                    aria-label="Optimization objective"
+                    name="objective"
+                    defaultValue="decode_tps"
+                  >
+                    {Object.entries(objectiveLabels).map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {choice !== "controlled" &&
+                desktop?.available &&
+                desktop.values && (
+                  <Details
+                    label="Imported baseline settings"
+                    value={desktop.values}
+                  />
+                )}
+              {desktop?.limitations?.map((s, i) => (
+                <p className="note" key={i}>
+                  {s}
+                </p>
+              ))}
+              <details className="plan-options">
+                <summary>Goal and workload</summary>
+                <label>
+                  Research goal
+                  <textarea
+                    name="goal"
+                    maxLength={600}
+                    rows={2}
+                    placeholder="Investigate low decode throughput for this model."
+                  />
+                </label>
+                <label>
+                  Benchmark prompt <small>optional</small>
+                  <textarea name="prompt" rows={2} maxLength={16384} />
+                </label>
+                <label>
+                  Maximum new tokens <small>optional</small>
+                  <input
+                    name="max_tokens"
+                    type="number"
+                    min="1"
+                    max="512"
+                    placeholder="64"
+                  />
+                </label>
+              </details>
+              <ResearchSources />
+            </>
+          )}
+        </details>
         {disabled && (
           <p className="note">
             Wait for the active investigation to finish before starting another.

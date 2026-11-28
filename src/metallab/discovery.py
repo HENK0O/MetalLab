@@ -271,10 +271,10 @@ def _find_checkout(kind: str, commit: str, home: Path, project: Path) -> tuple[s
     return None, None
 
 
-def _desktop_runtime(home: Path) -> tuple[Path, str] | None:
+def _desktop_runtime(home: Path) -> tuple[Path, dict] | None:
     for executable in installed_mlxl3_paths(home):
         try:
-            return executable, probe_installed_mlxl3(executable)["commit"]
+            return executable, probe_installed_mlxl3(executable)
         except (OSError, ValueError, RuntimeError):
             continue
     return None
@@ -322,9 +322,14 @@ def find_engine(kind: str, *, project_root: Path | None = None) -> dict:
         return {"ready": False, "reason": "Native inference requires an Apple Silicon Mac."}
     home = Path.home()
     project = (project_root or Path.cwd()).resolve()
+    runtime_info: dict = {}
     if kind == "mlxl3":
         runtime = _desktop_runtime(home)
-        runtimes = [runtime] if runtime else []
+        if runtime:
+            executable, runtime_info = runtime
+            runtimes = [(executable, runtime_info["commit"])]
+        else:
+            runtimes = []
         name = "MLXL3 Desktop"
     else:
         runtimes = list(_mlx_lm_runtimes(home, project))
@@ -345,6 +350,7 @@ def find_engine(kind: str, *, project_root: Path | None = None) -> dict:
                 "path": path,
                 "revision": revision,
                 "executable": str(executable),
+                "runtime_info": runtime_info,
             }
     executable, commit = runtimes[0]
     if kind == "mlxl3":
@@ -356,6 +362,7 @@ def find_engine(kind: str, *, project_root: Path | None = None) -> dict:
             "path": None,
             "revision": commit,
             "executable": str(executable),
+            "runtime_info": runtime_info,
         }
     return {
         "name": name,

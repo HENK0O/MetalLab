@@ -203,38 +203,53 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.post(prefix + "/investigations")
     def investigate(req: Request, data: c.InvestigationInput):
-        from .investigations import queue
+        from .investigations import engine_source_for_model, queue
 
-        return submission(req, data, lambda db, body: queue(lab, db, body))
+        automatic = None
+        if data.research is not None and not (data.engine_id or data.research.checkout):
+            _, automatic = engine_source_for_model(lab, data.model_path)
+        body = data.model_dump()
+        if data.engine_selection is None:
+            body.pop("engine_selection")
+        return store.submit(
+            req.headers.get("idempotency-key"),
+            [req.url.path, body],
+            lambda db: queue(lab, db, body, automatic=automatic),
+        )
 
     @app.get(prefix + "/research-profiles")
     def research_profiles(
-        model_path: str = Query(min_length=1, max_length=4096), engine_id: str | None = None
+        model_path: str = Query(min_length=1, max_length=4096),
+        engine_id: str | None = Query(default=None, min_length=1, max_length=64),
     ):
-        from . import adapters, discovery
+        from . import adapters
+        from .investigations import engine_source_for_model
 
-        found = discovery.inspect_candidate(model_path)
-        if not found or found["kind"] != "mlxl3" or not found["ready"]:
-            return {
-                "desktop": {"available": False, "label": "MLXL3 Desktop", "values": {}, "limitations": []}
-            }
-        from .investigations import registered_engine
-
-        with store.connection() as db:
-            engine = registered_engine(store, db, "mlxl3", engine_id)
-        profile = adapters.desktop_runtime_profile(found["path"], engine, verify_draft=False)
+        found, source = engine_source_for_model(lab, model_path, engine_id)
+        profile = (
+            adapters.desktop_runtime_profile(found["path"], source.engine, verify_draft=False)
+            if found and found["ready"] and found["kind"] == "mlxl3"
+            else {}
+        )
         return {
+            "source": source.preview(),
             "desktop": {
                 "available": profile.get("available", False),
                 "label": profile.get("label", "MLXL3 Desktop"),
                 "values": profile.get("settings", {}),
                 "limitations": profile.get("limitations", []),
-            }
+            },
         }
 
     @app.post(prefix + "/investigations/{rid}/research")
     def research_from(req: Request, rid: str, data: c.ResearchInput):
-        from .investigations import queue
+        from .investigations import engine_source_for_model, queue
+
+        with store.connection() as db:
+            origin = store.get(db, rid, "investigations")
+        automatic = None
+        if not (origin.get("engine_id") or data.checkout):
+            _, automatic = engine_source_for_model(lab, origin["model_path"])
 
         def start(db, options):
             previous = store.get(db, rid, "investigations")
@@ -246,6 +261,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                     "engine_id": previous.get("engine_id"),
                     "research": options,
                 },
+                automatic=automatic,
             )
 
         return submission(req, data, start)

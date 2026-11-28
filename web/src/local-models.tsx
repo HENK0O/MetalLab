@@ -180,9 +180,9 @@ function ModelSearch({
             models.
           </p>
         )}
-        {model && !ready && (
+        {model && !model.ready && (
           <p className="model-status" role="status">
-            {model.ready ? model.engine_reason : model.reason}
+            {model.reason}
           </p>
         )}
       </div>
@@ -191,7 +191,7 @@ function ModelSearch({
         workspace={workspace}
         modelPath={model?.path ?? ""}
         adapter={model?.kind ?? ""}
-        canRun={ready}
+        canRun={!!model?.ready}
         disabled={inProgress}
         refresh={refresh}
       />
@@ -220,6 +220,9 @@ function ModelSearch({
             Measure a controlled baseline and screen an eligible configuration
             change.
           </p>
+          {model?.ready && !ready && model.engine_reason && (
+            <p className="note">{model.engine_reason}</p>
+          )}
         </ActionForm>
       </details>
     </section>

@@ -664,7 +664,97 @@ test("research shows confirmed stage counts and saves a partial report on reques
   expect((await received).suggestedFilename()).toMatch(/-partial\.md$/);
 });
 
-test("connects the engine before research and retains its selected checkout", async ({
+test("matches the engine source automatically before research", async ({
+  page,
+  agent,
+}) => {
+  const model = {
+    id: "model",
+    path: "/local/model",
+    name: "Example checkpoint",
+    kind: "mlxl3",
+  };
+  const investigations: Record<string, unknown>[] = [];
+  const selection = "a".repeat(64);
+  await page.route("**/api/v1/state", (route) =>
+    route.fulfill({
+      json: {
+        fixture: false,
+        engines: [],
+        investigations,
+        jobs: [],
+        models: [model],
+        workloads: [],
+        runs: [],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: {},
+      },
+    }),
+  );
+  await page.route("**/api/v1/research-profiles?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("model_path")).toBe(model.path);
+    expect(query.has("engine_id")).toBe(false);
+    return route.fulfill({
+      json: {
+        desktop: {
+          available: true,
+          label: "MLXL3 Desktop",
+          values: {},
+          limitations: [],
+        },
+        source: {
+          status: "matched",
+          adapter: "mlxl3",
+          name: "MLXL3 Desktop",
+          path: "/local/engine",
+          revision: "a".repeat(40),
+          engine_id: null,
+          reason: "",
+          selection,
+        },
+      },
+    });
+  });
+  let launch;
+  await page.route("**/api/v1/investigations", (route) => {
+    launch = route.request().postDataJSON();
+    const queued = {
+      id: "automatic",
+      name: model.name,
+      status: "queued",
+      research: launch.research,
+    };
+    investigations.unshift(queued);
+    return route.fulfill({ json: queued });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const launcher = page.getByRole("region", { name: "Optimization agent" });
+  const source = launcher.getByRole("region", { name: "Engine source" });
+  await expect(source.getByText(/MLXL3 source connected/)).toBeVisible();
+  await expect(
+    launcher.getByRole("button", { name: "Choose source manually" }),
+  ).toBeHidden();
+  await expect(
+    launcher.getByText("/local/engine", { exact: true }),
+  ).toBeHidden();
+  await launcher.getByRole("button", { name: "Find optimizations" }).click();
+  await expect(page).toHaveURL(/#setup\/automatic$/);
+  expect(launch).toMatchObject({
+    model_path: model.path,
+    engine_selection: selection,
+  });
+  expect(launch).not.toHaveProperty("engine_id");
+});
+
+test("uses the manual source from Configuration when discovery cannot match a checkout", async ({
   page,
   agent,
 }) => {
@@ -753,6 +843,16 @@ test("connects the engine before research and retains its selected checkout", as
           values: { mtp: true, mtp_depth: 3 },
           limitations: [],
         },
+        source: {
+          status: profileEngine ? "matched" : "source_missing",
+          adapter: "mlxl3",
+          name: profileEngine ? "Local engine" : "MLXL3 Desktop",
+          path: profileEngine ? "/local/engine" : null,
+          revision: (profileEngine ? "b" : "a").repeat(40),
+          engine_id: profileEngine,
+          reason: profileEngine ? "" : "No matching local checkout was found.",
+          selection: profileEngine ? "b".repeat(64) : null,
+        },
       },
     });
   });
@@ -782,9 +882,16 @@ test("connects the engine before research and retains its selected checkout", as
     .getByRole("button", { name: "Find local models" })
     .click();
   await models.selectOption(model.path);
-  await configuration
-    .getByRole("button", { name: "Connect repository" })
-    .click();
+  const launcher = page.getByRole("region", { name: "Optimization agent" });
+  const manual = launcher.getByRole("button", {
+    name: "Choose source manually",
+  });
+  await expect(
+    launcher.getByRole("button", { name: "Find optimizations" }),
+  ).toBeDisabled();
+  await expect(manual).toBeHidden();
+  await launcher.getByText("Configuration", { exact: true }).click();
+  await manual.click();
   const connection = page.getByRole("dialog", { name: "Engine repository" });
   await connection
     .getByRole("textbox", { name: "Local repository folder" })
@@ -813,12 +920,9 @@ test("connects the engine before research and retains its selected checkout", as
     .getByRole("button", { name: "Find local models" })
     .click();
   await models.selectOption(model.path);
-  const launcher = page.getByRole("region", { name: "Optimization agent" });
   const source = launcher.getByRole("region", { name: "Engine source" });
-  await expect(source.getByText("MLXL3 source connected")).toBeVisible();
-  await expect(
-    source.getByRole("button", { name: "Change source" }),
-  ).toBeVisible();
+  await expect(source.getByText(/MLXL3 source connected/)).toBeVisible();
+  await expect(manual).toBeHidden();
   const profile = launcher.getByRole("combobox", { name: "Baseline profile" });
   await expect(profile).toBeHidden();
   const executable = launcher.getByText("/local/bin/optimized", {
@@ -828,6 +932,9 @@ test("connects the engine before research and retains its selected checkout", as
   await expect(executable).toBeHidden();
   await expect(checkout).toBeHidden();
   await launcher.getByText("Configuration", { exact: true }).click();
+  await expect(
+    launcher.getByRole("button", { name: "Use automatic source" }),
+  ).toBeVisible();
   await expect(profile).toHaveValue("auto");
   await expect.poll(() => profileEngine).toBe("connected");
   await profile.selectOption("controlled");
@@ -847,4 +954,5 @@ test("connects the engine before research and retains its selected checkout", as
     },
   });
   expect(launch.research).not.toHaveProperty("profile");
+  expect(launch).not.toHaveProperty("engine_selection");
 });

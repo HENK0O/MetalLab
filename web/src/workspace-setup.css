@@ -165,3 +165,12 @@
     gap: 8px;
   }
 }
+.manual-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 12px;
+}
+.repository-editor .repository-confirm {
+  margin-top: 14px;
+}

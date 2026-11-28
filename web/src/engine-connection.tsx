@@ -29,7 +29,8 @@ function storedSelections(key: string): ObjectData {
   }
 }
 interface ConnectionContext {
-  resolveEngine: (adapter: string, previous?: Entry) => Entry | undefined;
+  resolveEngine: (adapter: string) => Entry | undefined;
+  restoreAutomaticSource: (adapter: string) => void;
   openRepository: (adapter?: string) => void;
 }
 const Connection = createContext<ConnectionContext | undefined>(undefined);
@@ -55,7 +56,7 @@ export function EngineConnections({
   const [choices, setChoices] = useState(() => storedSelections(storageKey));
   const [editing, setEditing] = useState(false);
   const [adapter, setAdapter] = useState<string>("mlxl3");
-  const [adding, setAdding] = useState(true);
+  const [candidateId, setCandidateId] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const repositories = workspace.engines.filter(
@@ -65,33 +66,45 @@ export function EngineConnections({
     const matches = repositories.filter((e) => compatible(e, kind));
     return matches.find((e) => e.id === choices[kind]) ?? matches[0];
   }
-  function resolveEngine(kind: string, previous?: Entry) {
-    if (!kind) {
-      return selectedRepository(string(choices.lastAdapter)) ?? repositories[0];
-    }
-    return (
-      selectedRepository(kind) ??
-      (previous && compatible(previous, kind)
-        ? previous
-        : workspace.engines.find((e) => compatible(e, kind)))
-    );
+  // Earlier workspaces saved a preferred checkout. Only explicitly enabled
+  // overrides bypass automatic source discovery.
+  function resolveEngine(kind: string) {
+    const adapter = kind || string(choices.lastAdapter);
+    const active = object(choices.manualSources)[adapter];
+    return repositories.find((e) => e.id === active && compatible(e, adapter));
   }
-  function remember(kind: string, id: string) {
-    const next = { ...choices, lastAdapter: kind, [kind]: id };
+  function persist(next: ObjectData) {
     setChoices(next);
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
     } catch {
-      // Workspace registrations remain available when browser storage is disabled.
+      // The selection still applies for the current session.
     }
+  }
+  function remember(kind: string, id: string) {
+    persist({
+      ...choices,
+      lastAdapter: kind,
+      [kind]: id,
+      manualSources: { ...object(choices.manualSources), [kind]: id },
+    });
+  }
+  function restoreAutomaticSource(kind: string) {
+    const manualSources = { ...object(choices.manualSources) };
+    delete manualSources[kind];
+    persist({ ...choices, manualSources });
+  }
+  function changeAdapter(kind: string) {
+    setAdapter(kind);
+    setCandidateId(selectedRepository(kind)?.id ?? "new");
   }
   function openRepository(kind?: string) {
     const next =
       adapters.find((a) => a === kind) ??
+      adapters.find((a) => a === choices.lastAdapter) ??
       adapters.find((a) => selectedRepository(a)) ??
       "mlxl3";
-    setAdapter(next);
-    setAdding(!selectedRepository(next));
+    changeAdapter(next);
     setEditing(true);
     opener.current =
       document.activeElement instanceof HTMLElement
@@ -106,7 +119,9 @@ export function EngineConnections({
   }
   const candidates = repositories.filter((e) => compatible(e, adapter));
   return (
-    <Connection.Provider value={{ resolveEngine, openRepository }}>
+    <Connection.Provider
+      value={{ resolveEngine, openRepository, restoreAutomaticSource }}
+    >
       {children}
       {editing && (
         <dialog
@@ -135,11 +150,7 @@ export function EngineConnections({
                 Engine adapter
                 <select
                   value={adapter}
-                  onChange={(event) => {
-                    const kind = event.target.value;
-                    setAdapter(kind);
-                    setAdding(!selectedRepository(kind));
-                  }}
+                  onChange={(event) => changeAdapter(event.target.value)}
                 >
                   {adapters.map((kind) => (
                     <option key={kind} value={kind}>
@@ -152,12 +163,8 @@ export function EngineConnections({
                 <label>
                   Repository connection
                   <select
-                    value={adding ? "new" : selectedRepository(adapter)?.id}
-                    onChange={(e) => {
-                      setAdding(e.target.value === "new");
-                      if (e.target.value !== "new")
-                        remember(adapter, e.target.value);
-                    }}
+                    value={candidateId}
+                    onChange={(e) => setCandidateId(e.target.value)}
                   >
                     {candidates.map((e) => (
                       <option key={e.id} value={e.id}>
@@ -170,7 +177,20 @@ export function EngineConnections({
                 </label>
               )}
             </div>
-            {(adding || !candidates.length) && (
+            {candidateId !== "new" &&
+              candidates.some((e) => e.id === candidateId) && (
+                <button
+                  type="button"
+                  className="primary repository-confirm"
+                  onClick={() => {
+                    remember(adapter, candidateId);
+                    close();
+                  }}
+                >
+                  Use this source
+                </button>
+              )}
+            {(candidateId === "new" || !candidates.length) && (
               <ActionForm
                 key={adapter}
                 button="Save connection"

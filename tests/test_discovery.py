@@ -112,7 +112,7 @@ def test_detected_runtime_prefers_matching_linked_source(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(discovery.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(discovery.platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(discovery, "_desktop_runtime", lambda _home: (binary, revision[:12]))
+    monkeypatch.setattr(discovery, "_desktop_runtime", lambda _home: (binary, {"commit": revision[:12]}))
 
     engine = discovery.find_engine("mlxl3", project_root=project)
     assert engine["ready"] and (engine["revision"], engine["path"]) == (revision, str(nested))

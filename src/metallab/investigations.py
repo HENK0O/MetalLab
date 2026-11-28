@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from .contracts import EngineInput, WorkloadInput
+from .engine_source import EngineSource, choose_engine_source, verify_engine_selection
 from .store import Problem, now
 
 ACTIVE = {"queued", "preparing", "benchmarking", "analyzing", "experimenting"}
@@ -47,6 +48,22 @@ def registered_engine(store, db, kind, engine_id=None):
     return installed
 
 
+def engine_source_for_model(lab, model_path, engine_id=None):
+    from . import discovery
+
+    model = discovery.inspect_candidate(model_path)
+    if not model or not model["ready"] or model["kind"] not in {"mlxl3", "mlx-lm"}:
+        source = EngineSource(
+            "unsupported", None, (model or {}).get("reason") or "Choose a supported local text checkpoint."
+        )
+        return model, source
+    adapter = model["kind"]
+    with lab.s.connection() as db:
+        explicit = registered_engine(lab.s, db, adapter, engine_id) if engine_id else None
+        saved = [] if explicit else lab.s.items(db, "engines")
+    return model, choose_engine_source(adapter, saved, explicit=explicit)
+
+
 def search_models(lab, folder):
     from . import discovery
 
@@ -80,7 +97,7 @@ def search_models(lab, folder):
     return result
 
 
-def queue(lab, db, params):
+def queue(lab, db, params, *, automatic: EngineSource | None = None):
     from . import discovery
 
     lab.ensure_real(db)
@@ -98,11 +115,30 @@ def queue(lab, db, params):
     research = params.get("research")
     if research and research.get("profile") == "desktop" and candidate["kind"] != "mlxl3":
         raise Problem("unsupported_profile", "MLXL3 Desktop settings apply to EXL3 models.")
-    engine = (
-        None
-        if research and research.get("checkout")
-        else registered_engine(lab.s, db, candidate["kind"], params.get("engine_id"))
-    )
+    engine = None
+    selection = None
+    if research is not None and not (research.get("checkout") or params.get("engine_id")):
+        adapter = candidate["kind"]
+        automatic = automatic or choose_engine_source(adapter, lab.s.items(db, "engines"))
+        if automatic.status != "matched":
+            raise Problem("engine_source_required", automatic.reason, 409)
+        expected = params.get("engine_selection")
+        if automatic.adapter != adapter or (expected and expected != automatic.selection):
+            raise Problem(
+                "engine_selection_changed",
+                "The runtime or its matching source changed. Check the engine selection and try again.",
+                409,
+            )
+        if automatic.engine_id:
+            engine = registered_engine(lab.s, db, adapter, automatic.engine_id)
+        selection = {
+            "path": automatic.path,
+            "revision": automatic.revision,
+            "executable": automatic.executable,
+            "runtime_stamp": automatic.runtime_stamp,
+        }
+    elif not (research and research.get("checkout")):
+        engine = registered_engine(lab.s, db, candidate["kind"], params.get("engine_id"))
     item = lab.s.add(
         db,
         "investigations",
@@ -113,6 +149,7 @@ def queue(lab, db, params):
             "engine_id": engine["id"] if engine else None,
             "status": "queued",
             "findings": [],
+            **({"automatic_engine": selection} if selection is not None else {}),
             **(
                 {
                     "research": research,
@@ -133,14 +170,21 @@ def prepare(lab, item, check):
 
     engine = None
     prepared_engine = None
+    pinned = item.get("automatic_engine")
     check(True)
+    if pinned:
+        verify_engine_selection(pinned)
     if item.get("engine_id"):
         with lab.s.connection() as db:
             engine = lab.s.get(db, item["engine_id"], "engines")
+        if pinned:
+            verify_engine_selection(pinned, engine)
     else:
         research = item.get("research") or {}
         checkout = research.get("checkout")
-        if checkout and research.get("runtime"):
+        if pinned:
+            found = {"ready": True, **pinned}
+        elif checkout and research.get("runtime"):
             found = {
                 "ready": True,
                 "path": checkout,
@@ -159,6 +203,8 @@ def prepare(lab, item, check):
                 revision=research.get("revision") or found["revision"],
             )
             prepared_engine = lab.prepare_engine(params.model_dump())
+            if pinned:
+                verify_engine_selection(pinned, prepared_engine)
         else:
             from .adapters.identity import register_installed_mlxl3
 

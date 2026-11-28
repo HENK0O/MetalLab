@@ -2,6 +2,7 @@ export type ObjectData = Record<string, unknown>;
 export type Entry = ObjectData & { id: string; created_at?: string };
 export interface Workspace {
   fixture: boolean;
+  investigations: Entry[];
   engines: Entry[];
   models: Entry[];
   workloads: Entry[];

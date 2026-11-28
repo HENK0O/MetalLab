@@ -17,7 +17,9 @@ npm --prefix web run build
 uv run metallab serve --open
 ```
 
-The first launch opens an empty local workspace. Select **Load fixture workspace** to run a synthetic baseline, or register local engine and model paths under **Setup**. Use a separate workspace to keep fixture and native runs distinct. After setup, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
+Open **Setup** and select **Find local models**. Choose a model and select **Find optimizations** to measure it and inspect the results. The search covers common model folders on the Mac and can also check a folder you specify. Use **Advanced setup** for a custom engine, revision or workload.
+
+Select **Load fixture workspace** in a separate workspace to try a synthetic baseline. After installation, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
 
 ```sh
 uv run metallab --workspace ~/.metallab-demo serve --fixture --open

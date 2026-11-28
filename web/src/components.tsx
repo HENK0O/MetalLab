@@ -432,7 +432,7 @@ export function Reference({ value }: { value: unknown }) {
 export function displayDate(s: unknown) {
   const date = new Date(string(s));
   return Number.isFinite(date.getTime())
-    ? date.toLocaleString(undefined, {
+    ? date.toLocaleString("en-GB", {
         month: "short",
         day: "numeric",
         hour: "2-digit",

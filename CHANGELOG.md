@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Open the dark workspace directly at model discovery. Find local checkpoints, measure a model and view optimization findings from Setup.
+- Use the detected MLXL3 Desktop engine for runtime measurements. A matching checkout adds source evidence, and manual revision selection lives in Advanced setup.
+
 ## 0.1.0a1
 
 - Initial English local workspace and CLI for MLXL3, MLX-LM and deterministic synthetic runs.

@@ -119,7 +119,8 @@ function App() {
     };
   }, [ready, refresh]);
   const page: Page =
-    navigation.page ?? ((workspace?.runs.length ?? 0) > 0 ? "Runs" : "Setup");
+    navigation.page ??
+    (workspace?.fixture && workspace.runs.length > 0 ? "Runs" : "Setup");
   useEffect(() => {
     document.title = page + " · MetalLab";
   }, [page]);

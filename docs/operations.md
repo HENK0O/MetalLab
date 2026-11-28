@@ -6,6 +6,14 @@ Start a foreground agent with `metallab serve --open`. For an explicit backgroun
 
 `metallab doctor` reports the native architecture, operating system, available instrumentation and worker enrollment. `metallab status` requires an active agent and returns registered objects, active jobs and capability state. If the address is busy, choose another port with `serve --port PORT`. Launch another browser session with `metallab browser`. For manual entry, `metallab browser --print-token` prints a one-time code valid for 90 seconds. The browser exchanges it for an HttpOnly session. The local runtime credential and agent log belong in the private workspace.
 
+## Find optimizations on a local model
+
+Select **Find local models** under **Setup**. MetalLab checks known model stores, including MLXL3 Desktop and supported local MLX weights. **Search a specific folder** lets you point it at downloaded files elsewhere. This scan reads model metadata. Full verification happens when you start a check. GGUF requires a different inference engine.
+
+Select a model and **Find optimizations**. The guided check measures a fixed text workload. For MLXL3, it surfaces features and their observed or requested state. For MLX-LM, it also screens a smaller prefill chunk when the measured prompt spans more than one chunk. A promising screen requires a separate confirmation before a gain is established. You can cancel the check and inspect its baseline or comparison as soon as each becomes available.
+
+MetalLab uses a compatible registered engine first. MLXL3 Desktop can provide measurements on its own. A matching local checkout adds source evidence. For manual registration, Git revision defaults to the current committed state of your chosen checkout. This records the exact source used for evidence and comparisons. Choose another revision only to investigate a particular commit or tag.
+
 ## Fixture walkthrough
 
 1. Run `metallab --workspace ~/.metallab-demo serve --fixture --open`. The agent queues a synthetic baseline. The Runs view shows its job, metric units, quality and raw samples.

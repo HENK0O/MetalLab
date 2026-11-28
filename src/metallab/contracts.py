@@ -20,6 +20,15 @@ class ModelInput(Input):
     path: str = Field(min_length=1, max_length=4096)
 
 
+class LocalModelSearch(Input):
+    folder: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class InvestigationInput(Input):
+    model_path: str = Field(min_length=1, max_length=4096)
+    engine_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class WorkloadInput(Input):
     preset: Literal["small", "medium", "long", "stress", "sustained", "repeated-prefix"] | None = None
     suite_version: Literal[1] | None = None

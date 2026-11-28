@@ -77,6 +77,9 @@ test("local registration, synthetic baseline, evidence, paired experiment and re
   await expect(
     page.getByRole("heading", { name: "Workspace setup" }),
   ).toBeVisible();
+  await expect(page.getByLabel("Git revision")).toBeHidden();
+  await page.getByText("Advanced setup", { exact: true }).click();
+  await expect(page.getByLabel("Git revision")).toBeHidden();
   await page
     .getByLabel("Local checkout path")
     .fill("/missing-metallab-test-checkout");
@@ -92,6 +95,7 @@ test("local registration, synthetic baseline, evidence, paired experiment and re
   ).toContainText("32");
   await expect(page.locator(".agent-type")).toHaveText("Fixture data");
   if (process.env.METALLAB_CAPTURE_SCREENSHOT === "1") {
+    await page.evaluate(() => scrollTo(0, 0));
     await page.screenshot({
       path: resolve("../docs/screenshot.png"),
       animations: "disabled",
@@ -347,6 +351,7 @@ test("workload preset remains traceable after editing its generation settings", 
     page.locator(".metric").filter({ hasText: "Decode throughput" }),
   ).toContainText("32");
   await page.getByRole("link", { name: "Setup", exact: true }).click();
+  await page.getByText("Advanced setup", { exact: true }).click();
   await page.getByRole("button", { name: /Workload.*registered/ }).click();
   await page
     .getByLabel("Model for preset sizing")
@@ -370,4 +375,41 @@ test("workload preset remains traceable after editing its generation settings", 
   await expect(recorded).toContainText('"preset": "repeated-prefix"');
   await expect(recorded).toContainText('"suite_version": 1');
   await expect(recorded).toContainText('"max_tokens": 7');
+});
+
+test("model discovery shows incompatible local weights before any benchmark", async ({
+  page,
+  agent,
+}) => {
+  const folder = await mkdtemp(join(tmpdir(), "metallab-model-search-"));
+  try {
+    await writeFile(
+      join(folder, "local-test.gguf"),
+      "synthetic discovery input",
+    );
+    await page.goto(
+      agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+    );
+    await expect(
+      page.getByRole("button", { name: "Find local models" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Git revision")).toBeHidden();
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(document.documentElement).colorScheme,
+      ),
+    ).toBe("dark");
+    await page.getByText("Search a specific folder", { exact: true }).click();
+    await page.getByLabel("Model search folder").fill(folder);
+    await page.getByRole("button", { name: "Find local models" }).click();
+    await page.getByRole("radio", { name: /local-test/ }).check();
+    await expect(
+      page.getByText(/GGUF requires a different inference engine/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Find optimizations" }),
+    ).toBeDisabled();
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });

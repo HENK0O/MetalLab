@@ -1,0 +1,305 @@
+"""Find local checkpoints and follow a baseline through one guided optimization check."""
+
+from pathlib import Path
+
+from .contracts import EngineInput, WorkloadInput
+from .store import Problem
+
+ACTIVE = {"queued", "preparing", "benchmarking", "experimenting"}
+WORKING = {"queued", "running", "preparing", "validating"}
+
+
+def registered_engine(store, db, kind, engine_id=None):
+    if engine_id:
+        engine = store.get(db, engine_id, "engines")
+        if engine["kind"] != kind:
+            raise Problem("incompatible_engine", "Choose an engine that supports this model format.")
+        return engine
+    installed = None
+    for engine in store.items(db, "engines"):
+        if engine["kind"] != kind or not engine.get("runtime") or not Path(engine["runtime"]).is_file():
+            continue
+        if engine.get("path") and Path(engine["path"]).is_dir():
+            return engine
+        if engine.get("runtime_only") and installed is None:
+            installed = engine
+    return installed
+
+
+def search_models(lab, folder):
+    from . import discovery
+
+    with lab.s.connection() as db:
+        lab.ensure_real(db)
+        saved = {kind: registered_engine(lab.s, db, kind) for kind in ("mlxl3", "mlx-lm")}
+        registered_models = lab.s.items(db, "models") if folder is None else []
+    result = discovery.find_models(folder=folder)
+    seen = {item["path"] for item in result["items"]}
+    for registration in registered_models:
+        if registration["path"] not in seen:
+            candidate = discovery.inspect_candidate(registration["path"])
+            if candidate and candidate["path"] not in seen:
+                candidate["source"] = "Registered model"
+                result["items"].insert(0, candidate)
+                seen.add(candidate["path"])
+    readiness = {}
+    for model in result["items"]:
+        kind = model["kind"]
+        if not model["ready"]:
+            model.update(engine_ready=False, engine_reason=model["reason"])
+            continue
+        if kind not in readiness:
+            readiness[kind] = (
+                {"ready": True, "reason": f"Uses your registered {saved[kind]['adapter']} engine."}
+                if saved[kind]
+                else discovery.find_engine(kind, project_root=Path.cwd())
+            )
+        info = readiness[kind]
+        model.update(engine_ready=info["ready"], engine_reason=info.get("reason"))
+    return result
+
+
+def queue(lab, db, params):
+    from . import discovery
+
+    lab.ensure_real(db)
+    candidate = discovery.inspect_candidate(params["model_path"])
+    if not candidate or not candidate["ready"]:
+        raise Problem(
+            "unsupported_model",
+            (candidate or {}).get("reason") or "Choose a supported local text checkpoint.",
+        )
+    path = candidate["path"]
+    if any(row["status"] in ACTIVE for row in lab.s.items(db, "investigations")):
+        raise Problem(
+            "investigation_active", "Wait for the current optimization check or cancel it first.", 409
+        )
+    engine = registered_engine(lab.s, db, candidate["kind"], params.get("engine_id"))
+    item = lab.s.add(
+        db,
+        "investigations",
+        {
+            "name": candidate["name"],
+            "model_path": path,
+            "adapter": candidate["kind"],
+            "engine_id": engine["id"] if engine else None,
+            "status": "queued",
+            "findings": [],
+        },
+        {"engine": engine["id"]} if engine else None,
+    )
+    job = lab.job(db, "investigation", item["id"])
+    return lab.s.update(db, item["id"], job_id=job["id"])
+
+
+def prepare(lab, item, check):
+    from . import discovery
+
+    engine = None
+    prepared_engine = None
+    check(True)
+    if item.get("engine_id"):
+        with lab.s.connection() as db:
+            engine = lab.s.get(db, item["engine_id"], "engines")
+    else:
+        found = discovery.find_engine(item["adapter"], project_root=Path.cwd())
+        if not found["ready"]:
+            raise Problem("engine_required", found["reason"])
+        if found.get("path"):
+            params = EngineInput(
+                adapter=item["adapter"],
+                path=found["path"],
+                executable=found["executable"],
+                revision=found["revision"],
+            )
+            prepared_engine = lab.prepare_engine(params.model_dump())
+        else:
+            from .adapters.identity import register_installed_mlxl3
+
+            prepared_engine = {
+                **register_installed_mlxl3(found["executable"], found["revision"]),
+                "adapter": "mlxl3",
+                "name": found["name"],
+                "fixture": False,
+            }
+    check(True)
+    prepared_model = lab.prepare_model(item["model_path"])
+    if prepared_model["kind"] != item["adapter"]:
+        raise Problem(
+            "model_changed", "The checkpoint format changed after discovery. Find local models again."
+        )
+    check(True)
+    if item["adapter"] == "mlx-lm":
+        # Long enough for the 128-token chunk recipe to exercise multiple chunks on
+        # normal tokenizers. The measured prompt count controls eligibility.
+        prompt = "A cache stores frequently used values, so a program can retrieve them quickly. " * 18
+    else:
+        prompt = "Explain in one sentence how a cache helps a program run faster."
+    workload = WorkloadInput(name="Quick optimization check", prompt=prompt, max_tokens=16).model_dump()
+    limit = prepared_model.get("context_limit")
+    if isinstance(limit, int) and limit < 512:
+        workload.update(
+            prompt="Explain how a cache helps a program.", max_tokens=min(16, max(1, limit // 4))
+        )
+    with lab.s.transaction() as db:
+        current = lab.s.get(db, item["id"], "investigations")
+        job = lab.s.get(db, current["job_id"], "jobs")
+        if current["status"] != "preparing" or job.get("cancel_requested"):
+            raise Problem("cancelled", "Cancelled before the baseline started.")
+        lab.ensure_real(db)
+        if engine is None:
+            engine = registered_engine(lab.s, db, item["adapter"]) or lab.save_engine(db, prepared_engine)
+        model = next(
+            (
+                m
+                for m in lab.s.items(db, "models", path=prepared_model["path"])
+                if m.get("files") == prepared_model["files"]
+            ),
+            None,
+        ) or lab.s.add(db, "models", prepared_model)
+        work = lab.s.add(db, "workloads", workload)
+        baseline = lab.baseline(
+            db,
+            {"engine_id": engine["id"], "model_id": model["id"], "workload_id": work["id"]},
+            investigation_id=item["id"],
+        )
+        lab.s.update(
+            db,
+            item["id"],
+            engine_id=engine["id"],
+            status="benchmarking",
+            run_id=baseline["run_id"],
+            baseline_job_id=baseline["id"],
+        )
+        lab.s.event(db, item["id"], "benchmarking", "Queued the reference measurement.")
+
+
+def cancel(lab, db, rid):
+    item = lab.s.get(db, rid, "investigations")
+    if item["status"] not in ACTIVE:
+        return item
+    for field in ("job_id", "baseline_job_id", "experiment_job_id"):
+        if item.get(field):
+            lab.cancel(db, item[field])
+    return lab.end(db, item, "cancelled", "Optimization check cancelled.")
+
+
+def findings_for(store, db, item, run):
+    findings = [
+        {
+            "title": "Reference measurement",
+            "summary": "Recorded first-token latency, prefill and decode throughput, and allocator memory where available.",
+            "status": "Measured",
+        }
+    ]
+    for observed in store.items(db, "evidence", run_id=run["id"]):
+        if observed.get("kind") != "runtime observation":
+            continue
+        for mechanism in observed.get("mechanisms", []):
+            inactive = observed["status"] == "implemented but inactive"
+            summary = (
+                "This model supports the feature, and the reference run left it off. A paired test is needed to measure its impact."
+                if inactive
+                else observed["confidence"]
+            )
+            findings.append(
+                {
+                    "title": mechanism.upper(),
+                    "summary": summary,
+                    "status": observed["status"],
+                    "evidence_id": observed["id"],
+                }
+            )
+    if run.get("manifest", {}).get("engine", {}).get("runtime_only"):
+        findings.append(
+            {
+                "title": "Source evidence",
+                "summary": "This check used the installed engine. Add a matching checkout in Advanced setup to inspect the source code.",
+                "status": "Runtime evidence",
+            }
+        )
+    if item["adapter"] == "mlxl3":
+        findings.append(
+            {
+                "title": "MLXL3 settings",
+                "summary": "MetalLab can identify reported fast paths for this run. Paired configuration tests for MLXL3 are unavailable.",
+                "status": "Capability limit",
+            }
+        )
+    return findings
+
+
+def advance(lab):
+    """Reconcile completed measurements with their durable UI investigation."""
+    with lab.s.connection() as db:
+        pending = [
+            x["id"]
+            for x in lab.s.items(db, "investigations")
+            if x["status"] in {"benchmarking", "experimenting"}
+        ]
+    for rid in pending:
+        with lab.s.transaction() as db:
+            item = lab.s.get(db, rid, "investigations")
+            if item["status"] not in {"benchmarking", "experimenting"}:
+                continue
+            run = lab.s.get(db, item["run_id"], "runs")
+            child = (
+                run
+                if item["status"] == "benchmarking"
+                else lab.s.get(db, item["experiment_id"], "experiments")
+            )
+            if child["status"] in WORKING:
+                continue
+            if child["status"] != "completed":
+                lab.end(db, item, child["status"], child.get("reason") or "Measurement ended early.")
+                continue
+            if item["status"] == "benchmarking":
+                findings = findings_for(lab.s, db, item, run)
+                tokens = (run.get("samples") or [{}])[0].get("prompt_tokens") or 0
+                step = run.get("effective_config", {}).get("prefill_step_size", 0)
+                if item["adapter"] == "mlx-lm" and tokens > 129 and step > 128:
+                    exp = lab.experiment(
+                        db,
+                        {
+                            "run_id": run["id"],
+                            "delta": {"prefill_step_size": 128},
+                            "objective": "prefill_tps",
+                            "per_job_seconds": 240,
+                        },
+                        investigation_id=rid,
+                    )
+                    lab.s.update(
+                        db,
+                        rid,
+                        status="experimenting",
+                        findings=findings,
+                        experiment_id=exp["id"],
+                        experiment_job_id=exp["job_id"],
+                    )
+                    lab.s.event(
+                        db, rid, "experimenting", "Queued a paired screening of smaller prefill chunks."
+                    )
+                    continue
+                if item["adapter"] == "mlx-lm":
+                    findings.append(
+                        {
+                            "title": "Prefill chunk size",
+                            "summary": "Use a longer prompt to compare chunk sizes that change how this model processes the prompt.",
+                            "status": "Needs a longer prompt",
+                        }
+                    )
+                lab.s.update(db, rid, findings=findings)
+                lab.end(db, item, "completed", "Optimization check complete.")
+            else:
+                decision = child.get("decision") or {}
+                verdict = decision.get("verdict", "incomplete")
+                extra = {
+                    "title": "Smaller prefill chunks",
+                    "summary": " ".join(decision.get("reasons", []))
+                    or "Open the paired experiment to inspect its evidence.",
+                    "status": verdict,
+                }
+                if verdict == "promising":
+                    extra["summary"] += " Fresh confirmation is required before claiming a gain."
+                lab.s.update(db, rid, findings=[*item["findings"], extra])
+                lab.end(db, item, "completed", "Paired screening complete.")

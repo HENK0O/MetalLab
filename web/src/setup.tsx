@@ -1,5 +1,6 @@
+import { LocalModels } from "./local-models";
 import { RecoveryInventory } from "./maintenance";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, FlaskConical, FolderGit2 } from "lucide-react";
 import {
   ActionForm,
@@ -225,12 +226,20 @@ function WorkloadForm({
     </ActionForm>
   );
 }
-export function Setup({ workspace: w, refresh }: ViewProps) {
+export function Setup({ workspace: w, refresh, selected }: ViewProps) {
+  const advanced = useRef<HTMLDetailsElement>(null);
+  function openAdvanced() {
+    if (!advanced.current) return;
+    advanced.current.open = true;
+    advanced.current.querySelector("summary")?.focus();
+    advanced.current.scrollIntoView({ block: "start" });
+  }
   const [tab, setTab] = useState("Engine");
   const totals = [w.engines.length, w.models.length, w.workloads.length];
   const fields = async (route: string, data: FormData, key: string) => {
     const body: ObjectData = Object.fromEntries(data);
     if (!body.executable) delete body.executable;
+    if (!body.revision) delete body.revision;
     await submit(route, body, key);
     await refresh();
   };
@@ -238,96 +247,120 @@ export function Setup({ workspace: w, refresh }: ViewProps) {
     <>
       <Heading
         title="Workspace setup"
-        description="Register a trusted engine, local model weights, and a repeatable workload."
+        description={
+          w.fixture
+            ? "Manage the synthetic fixture workspace."
+            : "Find and test optimizations for a model on your Mac."
+        }
       />
-      <div className="setup-steps">
-        {["Engine", "Model", "Workload"].map((name, i) => (
-          <button
-            key={name}
-            className={name === tab ? "selected" : ""}
-            onClick={() => setTab(name)}
-            aria-pressed={tab === name}
-          >
-            <span className="step-number">
-              {totals[i] > 0 ? <Check size={16} /> : i + 1}
-            </span>
-            <div>
-              <strong>{name}</strong>
-              <small>{totals[i]} registered</small>
-            </div>
-          </button>
-        ))}
-      </div>
-      {tab === "Engine" && (
-        <Section
-          title="Engine checkout"
-          detail="Register the committed revision you trust to execute locally."
-        >
-          <ActionForm
-            button="Register engine"
-            success="Engine registered"
-            onRun={(d, k) => fields("/engines", d, k)}
-          >
-            <div className="fields">
-              <label>
-                Adapter
-                <select name="adapter">
-                  <option value="mlxl3">MLXL3</option>
-                  <option value="mlx-lm">MLX-LM</option>
-                </select>
-              </label>
-              <label>
-                Git revision
-                <input name="revision" defaultValue="HEAD" required />
-              </label>
-            </div>
-            <label>
-              Local checkout path
-              <input name="path" placeholder="/path/to/engine" required />
-            </label>
-            <label>
-              Executable path <small>optional</small>
-              <input
-                name="executable"
-                placeholder="/path/to/trusted/executable"
-              />
-            </label>
-            <p className="note">
-              <FolderGit2 size={15} aria-hidden />
-              MetalLab snapshots the selected commit. Uncommitted changes stay
-              in your checkout.
-            </p>
-          </ActionForm>
-          <Registry rows={w.engines} label="Registered engines" />
-        </Section>
-      )}
-      {tab === "Model" && (
-        <Section
-          title="Local model"
-          detail="Choose a directory containing the model configuration, tokenizer, and weights."
-        >
-          <ActionForm
-            button="Register model"
-            success="Model registered"
-            onRun={(d, k) => fields("/models", d, k)}
-          >
-            <label>
-              Model directory
-              <input name="path" placeholder="/path/to/model" required />
-            </label>
-          </ActionForm>
-          <Registry rows={w.models} label="Registered models" />
-        </Section>
-      )}
-      {tab === "Workload" && (
-        <Section
-          title="Generation workload"
-          detail="Use a fixed prompt, output limit, and seed for reproducible comparisons."
-        >
-          <WorkloadForm models={w.models} refresh={refresh} />
-          <Registry rows={w.workloads} label="Registered workloads" />
-        </Section>
-      )}
+      <LocalModels
+        workspace={w}
+        refresh={refresh}
+        selected={selected}
+        openAdvanced={openAdvanced}
+      />
+      <details className="advanced-setup panel" ref={advanced}>
+        <summary className="panel-header">
+          <strong>Advanced setup</strong>
+        </summary>
+        <div className="padded">
+          <div className="setup-steps">
+            {["Engine", "Model", "Workload"].map((name, i) => (
+              <button
+                key={name}
+                className={name === tab ? "selected" : ""}
+                onClick={() => setTab(name)}
+                aria-pressed={tab === name}
+              >
+                <span className="step-number">
+                  {totals[i] > 0 ? <Check size={16} /> : i + 1}
+                </span>
+                <div>
+                  <strong>{name}</strong>
+                  <small>{totals[i]} registered</small>
+                </div>
+              </button>
+            ))}
+          </div>
+          {tab === "Engine" && (
+            <Section
+              title="Engine checkout"
+              detail="Register the committed revision you trust to execute locally."
+            >
+              <ActionForm
+                button="Register engine"
+                success="Engine registered"
+                onRun={(d, k) => fields("/engines", d, k)}
+              >
+                <div className="fields">
+                  <label>
+                    Adapter
+                    <select name="adapter">
+                      <option value="mlxl3">MLXL3</option>
+                      <option value="mlx-lm">MLX-LM</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  Local checkout path
+                  <input name="path" placeholder="/path/to/engine" required />
+                </label>
+                <details className="plan-options">
+                  <summary>Revision and executable options</summary>
+                  <label>
+                    Git revision
+                    <input
+                      name="revision"
+                      defaultValue="HEAD"
+                      placeholder="HEAD"
+                    />
+                  </label>
+                  <label>
+                    Executable path <small>optional</small>
+                    <input
+                      name="executable"
+                      placeholder="/path/to/trusted/executable"
+                    />
+                  </label>
+                </details>
+                <p className="note">
+                  <FolderGit2 size={15} aria-hidden />
+                  MetalLab snapshots the selected commit. Uncommitted changes
+                  stay in your checkout.
+                </p>
+              </ActionForm>
+              <Registry rows={w.engines} label="Registered engines" />
+            </Section>
+          )}
+          {tab === "Model" && (
+            <Section
+              title="Local model"
+              detail="Choose a directory containing the model configuration, tokenizer, and weights."
+            >
+              <ActionForm
+                button="Register model"
+                success="Model registered"
+                onRun={(d, k) => fields("/models", d, k)}
+              >
+                <label>
+                  Model directory
+                  <input name="path" placeholder="/path/to/model" required />
+                </label>
+              </ActionForm>
+              <Registry rows={w.models} label="Registered models" />
+            </Section>
+          )}
+          {tab === "Workload" && (
+            <Section
+              title="Generation workload"
+              detail="Use a fixed prompt, output limit, and seed for reproducible comparisons."
+            >
+              <WorkloadForm models={w.models} refresh={refresh} />
+              <Registry rows={w.workloads} label="Registered workloads" />
+            </Section>
+          )}
+        </div>
+      </details>
       {!w.fixture && totals.every((n) => n === 0) && (
         <Section
           title="Fixture workspace"

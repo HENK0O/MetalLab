@@ -6,8 +6,10 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tempfile
+from itertools import islice
 from pathlib import Path
 
 from .runner import AdapterError, execute, read_system
@@ -45,24 +47,41 @@ def git(root: Path, *args: str) -> str:
     return out
 
 
+def _read_regular(path: Path, limit: int, *, prefix: int | None = None) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise AdapterError(
+                "invalid_model", f"Supply a regular local {path.name} within the supported size limit."
+            )
+        data = stream.read(prefix if prefix is not None else limit + 1)
+        if prefix is None and len(data) > limit:
+            raise AdapterError("invalid_model", f"The size of {path.name} changed during inspection.")
+        return data
+
+
 def json_file(path: Path, limit=64 * 1024**2) -> dict:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
-        raise AdapterError(
-            "invalid_model", f"Supply a regular local {path.name} within the supported size limit."
-        )
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(_read_regular(path, limit))
         if not isinstance(data, dict):
             raise TypeError()
         return data
+    except AdapterError:
+        raise
     except (TypeError, ValueError, OSError) as exc:
-        raise AdapterError("invalid_model", f"Repair the invalid {path.name} file.") from exc
+        raise AdapterError("invalid_model", f"Repair the invalid or unreadable {path.name} file.") from exc
 
 
-def checkpoint_files(root: Path) -> list[Path]:
+def checkpoint_files(root: Path, *, max_entries: int | None = None) -> list[Path]:
     allowed_suffix = {".safetensors", ".json", ".model", ".tiktoken", ".jinja", ".txt"}
     files = []
-    for p in root.iterdir():
+    with os.scandir(root) as listing:
+        entries = list(islice(listing, max_entries + 1)) if max_entries is not None else list(listing)
+    if max_entries is not None and len(entries) > max_entries:
+        raise AdapterError("model_scan_limit", "Choose the checkpoint folder directly to register it.")
+    for entry in entries:
+        p = Path(entry.path)
         if p.name.startswith("."):
             continue
         if p.is_symlink() or p.is_dir():
@@ -82,15 +101,31 @@ def checkpoint_files(root: Path) -> list[Path]:
     return sorted(files)
 
 
-def inspect_model(path, kind=None, cache_dir=None) -> dict:
-    if kind == "fixture":
-        return {"kind": "fixture", "fingerprint": digest("fixture-model-v1"), "verified": True}
-    root = Path(path).expanduser().resolve()
-    if not root.is_dir():
-        raise AdapterError("model_missing", "Select an existing local model directory.")
-    files = checkpoint_files(root)
-    config = json_file(root / "config.json")
-    tconfig = json_file(root / "tokenizer_config.json") if (root / "tokenizer_config.json").exists() else {}
+def _quantization_metadata(path: Path, *, lightweight: bool) -> dict:
+    size = path.stat().st_size
+    if lightweight and 1024**2 < size <= 128 * 1024**2:
+        prefix = _read_regular(path, 128 * 1024**2, prefix=1024)
+        # EXL3 manifests embed large calibration data after this header.
+        # Full JSON validation still runs before the weights may be used.
+        if re.match(rb'\s*\{\s*"quant_method"\s*:\s*"exl3"\s*[,}]', prefix):
+            return {"quant_method": "exl3"}
+        raise AdapterError(
+            "model_scan_limit",
+            "Register this checkpoint manually to verify its large quantization manifest.",
+        )
+    return json_file(path, limit=(1024**2 if lightweight else 128 * 1024**2))
+
+
+def checkpoint_metadata(root: Path, kind=None, *, lightweight=False):
+    """Validate the local model layout and manifests without opening weight files."""
+    files = checkpoint_files(root, max_entries=1024 if lightweight else None)
+    metadata_limit = 8 * 1024**2 if lightweight else 64 * 1024**2
+    config = json_file(root / "config.json", limit=metadata_limit)
+    tconfig = (
+        json_file(root / "tokenizer_config.json", limit=metadata_limit)
+        if (root / "tokenizer_config.json").exists()
+        else {}
+    )
     for settings in (config, config.get("text_config", {}), tconfig):
         if not isinstance(settings, dict) or any(
             settings.get(k) for k in ("auto_map", "model_file", "trust_remote_code", "_auto_class")
@@ -123,7 +158,7 @@ def inspect_model(path, kind=None, cache_dir=None) -> dict:
     if not re.fullmatch(r"[a-zA-Z0-9_\-]+", str(config.get("model_type", ""))):
         raise AdapterError("unsupported_model", "The checkpoint must declare a built-in text model_type.")
     q = (
-        json_file(root / "quantization_config.json", limit=128 * 1024**2)
+        _quantization_metadata(root / "quantization_config.json", lightweight=lightweight)
         if (root / "quantization_config.json").exists()
         else config.get("quantization", {})
     )
@@ -135,8 +170,12 @@ def inspect_model(path, kind=None, cache_dir=None) -> dict:
             "model_mismatch", "Select EXL3 weights for MLXL3 or standard MLX-LM weights for MLX-LM."
         )
     index_path = root / "model.safetensors.index.json"
-    if index_path.exists():
-        refs = json_file(index_path).get("weight_map")
+    # Huge EXL3 tensor maps are checked in full at registration. During a scan
+    # their existence and the presence of flat weight files are sufficient.
+    if index_path.exists() and (
+        not lightweight or family != "mlxl3" or index_path.stat().st_size <= metadata_limit
+    ):
+        refs = json_file(index_path, limit=metadata_limit).get("weight_map")
         shards = {p.name for p in files if p.suffix == ".safetensors"}
         if (
             not isinstance(refs, dict)
@@ -146,6 +185,16 @@ def inspect_model(path, kind=None, cache_dir=None) -> dict:
             raise AdapterError(
                 "model_incomplete", "Materialize every local shard referenced by the weights index."
             )
+    return files, config, q, family
+
+
+def inspect_model(path, kind=None, cache_dir=None) -> dict:
+    if kind == "fixture":
+        return {"kind": "fixture", "fingerprint": digest("fixture-model-v1"), "verified": True}
+    root = Path(path).expanduser().resolve()
+    if not root.is_dir():
+        raise AdapterError("model_missing", "Select an existing local model directory.")
+    files, config, q, family = checkpoint_metadata(root, kind)
     cached = {}
     cache_file = None
     if cache_dir:
@@ -240,18 +289,8 @@ def register_engine(kind, path=None, revision="HEAD", runtime=None) -> dict:
             "Select the pinned native executable or an installed MLX-LM Python environment.",
         )
     if kind == "mlxl3":
-        info = _runtime_json([str(executable), "runtime-info"])
-        if not (
-            info.get("mlx_enabled")
-            and info.get("chat_enabled")
-            and info.get("bridge_protocol") == 1
-            and info.get("backend", "mlx") == "mlx"
-        ):
-            raise AdapterError(
-                "unsupported_backend", "Build a native MLX/chat release with JSON-lines bridge protocol 1."
-            )
-        identity = info.get("commit", "")
-        if not re.fullmatch("[0-9a-f]{7,40}", identity) or not commit.startswith(identity):
+        info = _mlxl3_runtime_info(executable)
+        if not commit.startswith(info["commit"]):
             raise AdapterError(
                 "runtime_revision_mismatch", "Supply a clean native binary built from the selected commit."
             )
@@ -285,10 +324,17 @@ def register_engine(kind, path=None, revision="HEAD", runtime=None) -> dict:
             )
         inputs = [executable, HARNESS]
         locks = info["dependency_digest"]
-    signatures = {str(p): {"sha256": file_digest(p), "stamp": stamp(p)} for p in inputs}
+    return _engine_identity(kind, root, commit, tree, executable, info, locks, _runtime_files(inputs))
+
+
+def _runtime_files(inputs):
+    return {str(p): {"sha256": file_digest(p), "stamp": stamp(p)} for p in inputs}
+
+
+def _engine_identity(kind, root, commit, tree, executable, info, locks, signatures):
     return {
         "kind": kind,
-        "path": str(root),
+        "path": str(root) if root is not None else None,
         "commit": commit,
         "tree": tree,
         "runtime": str(executable),
@@ -300,9 +346,86 @@ def register_engine(kind, path=None, revision="HEAD", runtime=None) -> dict:
     }
 
 
-def _runtime_json(argv: list[str]) -> dict:
+def installed_mlxl3_paths(home: Path | None = None) -> tuple[Path, ...]:
+    return tuple(
+        directory / "MLXL3 Desktop.app" / "Contents" / "Resources" / "runtime" / "mlxl3"
+        for directory in (Path("/Applications"), (home or Path.home()) / "Applications")
+    )
+
+
+def _installed_manifest(executable: Path) -> dict:
+    if not executable.is_file() or executable.resolve() != executable or not os.access(executable, os.X_OK):
+        raise AdapterError("runtime_missing", "Install MLXL3 Desktop in Applications.")
+    manifest = json_file(executable.parent / "engine.json", limit=512 * 1024)
+    if manifest.get("architecture") != "arm64" or manifest.get("bridge_protocol") != 1:
+        raise AdapterError("unsupported_backend", "Update MLXL3 Desktop to a native MLX/chat release.")
+    return manifest
+
+
+def probe_installed_mlxl3(executable: Path) -> dict:
+    _installed_manifest(executable)
+    return _mlxl3_runtime_info(executable, timeout=4)
+
+
+def register_installed_mlxl3(runtime: str | Path, revision: str) -> dict:
+    """Pin the installed application runtime for a checkout-free measurement."""
+    executable = Path(runtime)
+    if executable not in installed_mlxl3_paths():
+        raise AdapterError("runtime_missing", "Choose the installed MLXL3 Desktop runtime.")
+    manifest = _installed_manifest(executable)
+    files = manifest.get("files")
+    if not isinstance(files, dict) or "mlxl3" not in files or len(files) > 32:
+        raise AdapterError("runtime_manifest", "Repair the MLXL3 Desktop runtime installation.")
+    inputs = []
+    for name, expected in files.items():
+        candidate = executable.parent / name
+        if (
+            not re.fullmatch(r"(?:mlxl3|[A-Za-z0-9._-]+\.(?:dylib|metallib))", name)
+            or candidate.is_symlink()
+            or not candidate.is_file()
+            or not isinstance(expected, dict)
+            or candidate.stat().st_size != expected.get("size")
+        ):
+            raise AdapterError("runtime_manifest", "Repair the MLXL3 Desktop runtime installation.")
+        inputs.append(candidate)
+    signatures = _runtime_files([*inputs, executable.parent / "engine.json"])
+    if any(
+        signatures[str(candidate)]["sha256"] != files[candidate.name].get("sha256") for candidate in inputs
+    ):
+        raise AdapterError(
+            "runtime_manifest", "The installed MLXL3 Desktop runtime differs from its manifest."
+        )
+    info = _mlxl3_runtime_info(executable)
+    if info["commit"] != revision:
+        raise AdapterError(
+            "runtime_revision_mismatch", "Find the current MLXL3 Desktop runtime and try again."
+        )
+    return {
+        **_engine_identity("mlxl3", None, revision, None, executable, info, None, signatures),
+        "runtime_only": True,
+    }
+
+
+def _mlxl3_runtime_info(executable: Path, *, timeout: int = 15) -> dict:
+    info = _runtime_json([str(executable), "runtime-info"], timeout=timeout, max_bytes=64 * 1024)
+    identity = info.get("commit")
+    if not (
+        info.get("mlx_enabled") is True
+        and info.get("chat_enabled") is True
+        and info.get("bridge_protocol") == 1
+        and info.get("backend", "mlx") == "mlx"
+    ):
+        raise AdapterError(
+            "unsupported_backend", "Build a native MLX/chat release with JSON-lines bridge protocol 1."
+        )
+    if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{7,40}", identity):
+        raise AdapterError("runtime_revision_mismatch", "Supply a runtime with an embedded Git revision.")
+    return info
+
+
+def _runtime_json(argv: list[str], *, timeout: int = 15, max_bytes: int = 4 * 1024**2) -> dict:
     try:
-        value = json.loads(execute(argv, timeout=15))
+        value = json.loads(execute(argv, timeout=timeout, max_bytes=max_bytes))
         if isinstance(value, dict):
             return value
     except (ValueError, UnicodeError) as exc:

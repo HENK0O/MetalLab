@@ -210,3 +210,63 @@ def test_research_source_proposal_reserves_attempt_without_execution(tmp_path, m
     assert hashlib.sha256(uploaded).hexdigest() == report["experiments"][0]["source_patch_digest"]
     assert any(k.startswith("raw/") for k in files)
     assert (repo / "kernel.py").read_text() == "def step():\n    return 1\n"
+
+
+def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatch):
+    from metallab import adapters, discovery, investigations
+
+    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    checkpoint = tmp_path / "model"
+    checkpoint.mkdir()
+    candidate = {"path": str(checkpoint), "name": "Local MLX model", "kind": "mlx-lm", "ready": True}
+    monkeypatch.setattr(discovery, "inspect_candidate", lambda _: candidate)
+    monkeypatch.setattr(discovery, "find_models", lambda **_: {"items": [candidate.copy()]})
+    monkeypatch.setattr(discovery, "find_engine", lambda *_, **__: pytest.fail("Use the registered engine"))
+    app = make_app(tmp_path / "state")
+    lab = app.state.lab
+    lab.prepare_model = lambda path: {"path": path, "kind": "mlx-lm", "files": {}, "context_limit": 2048}
+    with lab.s.transaction() as db:
+        lab.s.add(
+            db,
+            "engines",
+            {"kind": "mlx-lm", "adapter": "mlx-lm", "path": str(tmp_path), "runtime": __file__},
+        )
+    real_benchmark = adapters.benchmark
+
+    def known_measurement(engine, model, workload, config, **kwargs):
+        measurement = real_benchmark({"kind": "fixture"}, {"kind": "fixture"}, workload, {}, **kwargs)
+        measurement["prompt_tokens"] = 180
+        if config:
+            measurement["metrics"]["prefill_tps"] *= 1.2
+        return measurement
+
+    monkeypatch.setattr(adapters, "benchmark", known_measurement)
+    client = TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={"Authorization": "Bearer " + app.state.auth.cli}
+    )
+    scan = client.post("/api/v1/local-models/search", json={})
+    assert scan.json()["items"][0]["engine_ready"] is True
+    response = client.post("/api/v1/investigations", json={"model_path": str(checkpoint)})
+    assert response.status_code == 200
+    investigation_id = response.json()["id"]
+    worker = app.state.worker
+    worker.step()
+    worker.step()
+    investigations.advance(lab)
+    worker.step()
+    investigations.advance(lab)
+    result = client.get("/api/v1/investigations/" + investigation_id).json()
+    assert result["status"] == "completed"
+    assert result["findings"][-1]["status"] == "promising"
+    assert "confirmation" in result["findings"][-1]["summary"]
+    experiment = client.get("/api/v1/experiments/" + result["experiment_id"]).json()
+    assert experiment["decision"]["phase"] == "screening"
+    assert len(experiment["pairs"]) == 2
+
+    response = client.post("/api/v1/investigations", json={"model_path": str(checkpoint)})
+    other_id = response.json()["id"]
+    worker.step()
+    cancelled = client.post("/api/v1/investigations/" + other_id + "/cancel", json={}).json()
+    assert cancelled["status"] == "cancelled"
+    assert client.get("/api/v1/runs/" + cancelled["run_id"]).json()["status"] == "cancelled"
+    assert worker.step() is False

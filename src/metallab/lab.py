@@ -80,10 +80,9 @@ class Lab:
         if any(e.get("fixture") for e in self.s.items(db, "engines")):
             raise Problem("fixture_workspace", "Register real inputs in a separate empty workspace.", 409)
 
-    def engine(self, db, params):
+    def prepare_engine(self, params):
         from . import adapters, science
 
-        self.ensure_real(db)
         source = Path(params["path"]).expanduser().resolve(strict=True)
         if source == self.s.root or source in self.s.root.parents or self.s.root in source.parents:
             raise Problem("overlap", "Keep the workspace and input checkout in separate directories.")
@@ -91,40 +90,55 @@ class Lab:
         engine = adapters.register_engine(
             params["adapter"], str(snap["path"]), snap["commit"], params.get("executable")
         )
-        item = self.s.add(
-            db,
-            "engines",
-            {
-                **engine,
-                "adapter": params["adapter"],
-                "name": source.name,
-                "snapshot": snap,
-                "fixture": False,
-            },
-        )
-        self.job(db, "index", item["id"])
+        return {
+            **engine,
+            "adapter": params["adapter"],
+            "name": source.name,
+            "source_path": str(source),
+            "snapshot": snap,
+            "fixture": False,
+        }
+
+    def save_engine(self, db, prepared):
+        item = self.s.add(db, "engines", prepared)
+        if prepared.get("snapshot"):
+            self.job(db, "index", item["id"])
         return item
 
-    def model(self, db, params):
+    def engine(self, db, params):
+        self.ensure_real(db)
+        return self.save_engine(db, self.prepare_engine(params))
+
+    def prepare_model(self, path):
         from . import adapters
 
-        self.ensure_real(db)
-        model = adapters.inspect_model(params["path"], cache_dir=self.s.root / "manifests")
-        return self.s.add(db, "models", {**model, "name": Path(params["path"]).name, "fixture": False})
+        model = adapters.inspect_model(path, cache_dir=self.s.root / "manifests")
+        return {**model, "name": Path(path).name, "fixture": False}
 
-    def baseline(self, db, inputs):
+    def model(self, db, params):
+        self.ensure_real(db)
+        return self.s.add(db, "models", self.prepare_model(params["path"]))
+
+    def baseline(self, db, inputs, *, investigation_id=None):
         engine, model, workload = (
             self.s.get(db, inputs[k], kind)
             for k, kind in (("engine_id", "engines"), ("model_id", "models"), ("workload_id", "workloads"))
         )
         fixture = bool(engine.get("fixture"))
-        if fixture != bool(model.get("fixture")):
+        if engine["kind"] != model["kind"] or fixture != bool(model.get("fixture")):
             raise Problem("incompatible_model", "Choose a model compatible with this engine.")
         run = self.s.add(
             db,
             "runs",
-            {**inputs, "name": workload["name"], "fixture": fixture, "status": "queued", "metrics": {}},
-            inputs,
+            {
+                **inputs,
+                "name": workload["name"],
+                "fixture": fixture,
+                "status": "queued",
+                "metrics": {},
+                "investigation_id": investigation_id,
+            },
+            {**inputs, **({"investigation": investigation_id} if investigation_id else {})},
         )
         job = self.job(db, "baseline", run["id"])
         return self.s.update(db, job["id"], run_id=run["id"])
@@ -135,7 +149,7 @@ class Lab:
             raise Problem("baseline_required", "Select a completed baseline.", 409)
         return run
 
-    def experiment(self, db, params, session=None, hypothesis=None):
+    def experiment(self, db, params, session=None, hypothesis=None, *, investigation_id=None):
         from . import science
 
         run = self.check_baseline(db, params["run_id"])
@@ -159,6 +173,8 @@ class Lab:
         links = {"baseline": run["id"]}
         if session:
             links["session"] = session["id"]
+        if investigation_id:
+            links["investigation"] = investigation_id
         obj = self.s.add(
             db,
             "experiments",
@@ -172,6 +188,7 @@ class Lab:
                 "session_id": session["id"] if session else None,
                 "hypothesis": hypothesis,
                 "pairs": [],
+                "investigation_id": investigation_id,
             },
             links,
         )
@@ -287,6 +304,7 @@ class Lab:
                     "jobs",
                     "runs",
                     "experiments",
+                    "investigations",
                     "sessions",
                     "hypotheses",
                     "profiles",

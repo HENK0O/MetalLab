@@ -185,7 +185,16 @@ def bundle(store, rid):
             ),
         },
         "engine": select(
-            eng, ("adapter", "commit", "tree", "runtime_digest", "dependency_digest", "adapter_version")
+            eng,
+            (
+                "adapter",
+                "commit",
+                "tree",
+                "runtime_digest",
+                "dependency_digest",
+                "adapter_version",
+                "runtime_only",
+            ),
         ),
         "model": select(
             model, ("kind", "fingerprint", "tokenizer_digest", "quantization", "architecture", "verified")
@@ -240,6 +249,12 @@ def bundle(store, rid):
     else:
         report["replay"][0] = "export METALLAB_WORKSPACE=WORKSPACE"
         report["replay"].insert(1, "metallab start")
+    if eng.get("runtime_only"):
+        report["replay"] = ["metallab --workspace WORKSPACE serve --open"]
+        report["limitations"].append(
+            "Replay the guided check in Setup with the same local checkpoint and MLXL3 Desktop runtime. "
+            "Source and build dependency evidence require a matching checkout."
+        )
     for experiment_record in attempts:
         if experiment_record.get("delta", {}).get("prefill_step_size"):
             size = experiment_record["delta"]["prefill_step_size"]

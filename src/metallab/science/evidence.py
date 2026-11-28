@@ -279,13 +279,14 @@ def search(db: sqlite3.Connection, query: str, snapshot_id=None, limit=30):
     return [_record(row) for row in db.execute(sql, params)]
 
 
-def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measurement):
+def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measurement, engine_commit=None):
     """Join explicit bridge protocol markers to source without inferring GPU time."""
     raw = measurement.get("raw", {})
     ready = raw.get("ready", {})
     stats = raw.get("stats", {})
+    commit = snap["commit"] if snap else engine_commit
     if (
-        not snap
+        not commit
         or not run_id
         or not workload_id
         or not re.fullmatch("[a-f0-9]{64}", artifact_sha256)
@@ -293,27 +294,32 @@ def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measure
     ):
         return []
     observed_commit = str(ready.get("runtime_commit", ""))
-    if not re.fullmatch("[a-f0-9]{7,40}", observed_commit) or not snap["commit"].startswith(
-        observed_commit
-    ):
+    if not re.fullmatch("[a-f0-9]{7,40}", observed_commit) or not commit.startswith(observed_commit):
         return []
     init_evidence(db)
     records = []
     mappings = {
-        "dflash": "dflash_blocks: dflash.as_ref().map(|session| session.blocks)",
-        "mtp": "mtp_blocks: mtp_session.as_ref().map(|s| s.blocks)",
+        "dflash": ("dflash_blocks: dflash.as_ref().map(|session| session.blocks)",),
+        "mtp": (
+            "mtp_blocks: mtp_session.as_ref().map(|s| s.blocks)",
+            "mtp_blocks: mtp_session.as_ref().map(|s| s.stats().2)",
+        ),
     }
-    for technique, mapping in mappings.items():
+    for technique, producers in mappings.items():
         supported = ready.get(technique + "_supported")
         if type(supported) is not bool:
             continue
         counter = technique + "_blocks"
-        match = db.execute(
-            """SELECT blob,path,symbol,line_start,text FROM science_evidence
-            WHERE snapshot_id=? AND commit_sha=? AND path='native/src/main.rs'
-            AND instr(text,?)>0 ORDER BY line_start LIMIT 1""",
-            (snap["id"], snap["commit"], mapping),
-        ).fetchone()
+        match = None
+        for mapping in producers if snap else ():
+            match = db.execute(
+                """SELECT blob,path,symbol,line_start,text FROM science_evidence
+                WHERE snapshot_id=? AND commit_sha=? AND path='native/src/main.rs'
+                AND instr(text,?)>0 ORDER BY line_start LIMIT 1""",
+                (snap["id"], snap["commit"], mapping),
+            ).fetchone()
+            if match:
+                break
         status = "unknown or unverified"
         activation = "unverified"
         rationale = "The ready marker describes model support. A matched execution counter is unavailable."
@@ -327,13 +333,25 @@ def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measure
         elif supported and counter in stats and count is None and match:
             status, activation = "implemented but inactive", "inactive"
             rationale = "The bridge reported support and an explicit null block counter. The pinned producer maps an absent session to null."
+        elif (
+            supported
+            and count is None
+            and measurement.get("effective_config", {}).get(
+                "dflash2" if technique == "dflash" else technique
+            )
+            is False
+        ):
+            status, activation = "disabled for this run", "inactive"
+            rationale = (
+                "The engine reported model support. The reference workload requested this feature off."
+            )
         elif supported is False and (type(count) is int and count > 0):
             rationale = "A positive block count conflicts with the model-support marker. Inspect the original event."
         elif supported is False:
             status = "partial or model-specific"
             rationale = "The ready marker excluded this model from the reported capability."
         anchor = {}
-        if match:
+        if snap and match:
             blob, path, symbol, start, body = match
             line = start + next(i for i, value in enumerate(body.splitlines()) if mapping in value)
             anchor = {
@@ -356,8 +374,8 @@ def runtime_inventory(db, snap, *, run_id, workload_id, artifact_sha256, measure
                 "historical_outcome": None,
                 "phase": "decode",
                 "mechanisms": [technique],
-                "commit": snap["commit"],
-                "snapshot_id": snap["id"],
+                "commit": commit,
+                "snapshot_id": snap["id"] if snap else None,
                 "run_id": run_id,
                 "workload_id": workload_id,
                 "artifact_sha256": artifact_sha256,

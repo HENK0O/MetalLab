@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 
+from . import investigations
 from .store import Problem, digest, encode, now
 from .system import accelerator_lock, pressure_guard
 
@@ -57,6 +58,7 @@ class Scheduler:
                 self.connectors()
                 self.draft()
                 self.plan()
+                investigations.advance(self.lab)
                 worked = self.step()
                 self.issue = None
             except Exception as exc:  # noqa: BLE001 - persist failures at the job boundary
@@ -385,7 +387,8 @@ class Scheduler:
                     "thermal_pressure",
                 )
             with self.s.transaction() as db:
-                self.s.update(db, job["target_id"], status=state, reason=reason, guard=guard)
+                if job["kind"] != "investigation" or state != "completed":
+                    self.s.update(db, job["target_id"], status=state, reason=reason, guard=guard)
                 self.s.update(
                     db,
                     job["id"],
@@ -412,13 +415,20 @@ class Scheduler:
                 coverage = science.index_snapshot(db, target["snapshot"])
                 self.s.update(db, rid, coverage=coverage)
                 return
-            self.s.update(db, rid, status="running")
-            run = target if job["kind"] == "baseline" else self.s.get(db, target["run_id"])
-            engine = self.s.get(db, run["engine_id"])
-            model = self.s.get(db, run["model_id"])
-            workload = self.s.get(db, run["workload_id"])
-            sid = target.get("session_id")
-            session = self.s.get(db, sid) if sid else None
+            preparing_investigation = job["kind"] == "investigation"
+            if preparing_investigation:
+                self.s.update(db, rid, status="preparing")
+                self.s.event(db, rid, "preparing", "Checking the selected checkpoint and engine.")
+                session = None
+                sid = None
+            else:
+                self.s.update(db, rid, status="running")
+                run = target if job["kind"] == "baseline" else self.s.get(db, target["run_id"])
+                engine = self.s.get(db, run["engine_id"])
+                model = self.s.get(db, run["model_id"])
+                workload = self.s.get(db, run["workload_id"])
+                sid = target.get("session_id")
+                session = self.s.get(db, sid) if sid else None
         limit = target.get("plan", {}).get("per_job_seconds", 600)
         if session:
             limit = min(limit, session["deadline"] - time.time())
@@ -457,6 +467,9 @@ class Scheduler:
             return False
 
         check(True)
+        if preparing_investigation:
+            investigations.prepare(self.lab, target, check)
+            return
         hardware = adapters.hardware_profile()
         manifest = {
             "version": 1,
@@ -586,10 +599,11 @@ class Scheduler:
                         )
                     self.s.update(db, sid, consumed_bytes=usage)
                 artifact = self.s.artifact(db, measured, f"{case}-{side}.json", rid)
-                if job["kind"] == "baseline" and engine.get("snapshot"):
+                if job["kind"] == "baseline" and engine["kind"] == "mlxl3":
                     findings = science.runtime_inventory(
                         db,
-                        engine["snapshot"],
+                        engine.get("snapshot"),
+                        engine_commit=engine["commit"],
                         run_id=run["id"],
                         workload_id=run["workload_id"],
                         artifact_sha256=artifact["sha256"],
@@ -620,6 +634,7 @@ class Scheduler:
                 "run_id": row["id"],
                 "identity": identity,
                 "quality": measured.get("quality", {}),
+                "prompt_tokens": measured.get("prompt_tokens"),
                 "effective_config": measured.get("effective_config", {}),
                 "metric_info": measured.get("metric_info", measured.get("provenance", {})),
             }
@@ -677,5 +692,5 @@ class Scheduler:
             with self.s.transaction() as db:
                 self.s.update(db, rid, decision=decision, **{phase: decision})
                 self.s.event(db, job["id"], "validating", decision["verdict"])
-            if decision["verdict"] != "promising":
+            if decision["verdict"] != "promising" or target.get("investigation_id"):
                 break

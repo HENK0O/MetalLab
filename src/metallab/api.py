@@ -195,6 +195,25 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                 limit = store.get(db, model_id, "models").get("context_limit") or limit
         return {"items": [preset_workload(name, limit) for name in PRESETS]}
 
+    @app.post(prefix + "/local-models/search")
+    def local_models(data: c.LocalModelSearch):
+        from .investigations import search_models
+
+        return search_models(lab, data.folder)
+
+    @app.post(prefix + "/investigations")
+    def investigate(req: Request, data: c.InvestigationInput):
+        from .investigations import queue
+
+        return submission(req, data, lambda db, body: queue(lab, db, body))
+
+    @app.post(prefix + "/investigations/{rid}/cancel")
+    def cancel_investigation(rid: str):
+        from .investigations import cancel
+
+        with store.transaction() as db:
+            return cancel(lab, db, rid)
+
     @app.post(prefix + "/workloads")
     def workload(req: Request, data: c.WorkloadInput):
         return submission(req, data, lambda db, body: store.add(db, "workloads", body))
@@ -426,7 +445,15 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
     @app.get(prefix + "/{kind}/{rid}")
     def detail(
         kind: Literal[
-            "runs", "sessions", "experiments", "jobs", "engines", "models", "workloads", "profiles"
+            "runs",
+            "sessions",
+            "experiments",
+            "jobs",
+            "engines",
+            "models",
+            "workloads",
+            "profiles",
+            "investigations",
         ],
         rid: str,
     ):

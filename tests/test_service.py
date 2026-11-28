@@ -234,6 +234,10 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     real_benchmark = adapters.benchmark
 
     def known_measurement(engine, model, workload, config, **kwargs):
+        if progress := kwargs.get("progress"):
+            progress("loading_model")
+            progress("model_ready")
+            progress("generating")
         measurement = real_benchmark({"kind": "fixture"}, {"kind": "fixture"}, workload, {}, **kwargs)
         measurement["prompt_tokens"] = 180
         if config:
@@ -257,6 +261,14 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     investigations.advance(lab)
     result = client.get("/api/v1/investigations/" + investigation_id).json()
     assert result["status"] == "completed"
+    baseline_job = client.get("/api/v1/jobs/" + result["baseline_job_id"]).json()
+    assert baseline_job["measurement_phase"] == "saving_measurement"
+    assert [
+        e["state"]
+        for e in baseline_job["events"]
+        if e["state"] in {"loading_model", "model_ready", "generating"}
+    ] == ["loading_model", "model_ready", "generating"]
+    assert baseline_job["model_loaded_at"] <= baseline_job["measurement_phase_at"]
     assert result["findings"][-1]["status"] == "promising"
     assert "confirmation" in result["findings"][-1]["summary"]
     experiment = client.get("/api/v1/experiments/" + result["experiment_id"]).json()

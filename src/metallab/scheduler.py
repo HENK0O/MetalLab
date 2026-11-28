@@ -9,6 +9,14 @@ from . import investigations
 from .store import Problem, digest, encode, now
 from .system import accelerator_lock, pressure_guard
 
+MEASUREMENT_PHASES = {
+    "launching_runtime": "Checking inputs and starting the local engine.",
+    "loading_model": "The engine started loading the model.",
+    "model_ready": "The engine confirmed that the model is loaded.",
+    "generating": "The engine emitted output for the reference request.",
+    "saving_measurement": "The reference result was verified and is being saved.",
+}
+
 
 class Scheduler:
     def __init__(self, lab):
@@ -560,11 +568,36 @@ class Scheduler:
         scratch = self.s.root / "attempts" / job["attempt_id"]
         scratch.mkdir(mode=0o700, parents=True)
 
+        last_phase = -1
+        loaded_at = None
+        live_baseline = job["kind"] == "baseline" and not run["fixture"]
+
+        def report_progress(phase):
+            nonlocal last_phase, loaded_at
+            order = list(MEASUREMENT_PHASES).index(phase)
+            if order <= last_phase:
+                return
+            last_phase = order
+            at = now()
+            if loaded_at is None and phase in {"model_ready", "generating", "saving_measurement"}:
+                loaded_at = at
+            with self.s.transaction() as db:
+                self.s.update(
+                    db,
+                    job["id"],
+                    measurement_phase=phase,
+                    measurement_phase_at=at,
+                    model_loaded_at=loaded_at,
+                )
+                self.s.event(db, job["id"], phase, MEASUREMENT_PHASES[phase])
+
         def measure(case, delta, side):
             check(True)
             spec = dict(workload)
             if case == "held-out":
                 spec["prompt"] = spec["held_out_prompt"]
+            if live_baseline:
+                report_progress("launching_runtime")
             try:
                 measured = adapters.benchmark(
                     engine,
@@ -574,10 +607,13 @@ class Scheduler:
                     cancelled=cancelled,
                     timeout=max(0.1, deadline - time.monotonic()),
                     workdir=scratch,
+                    progress=report_progress if live_baseline else None,
                 )
             except Exception:
                 check(True)
                 raise
+            if live_baseline:
+                report_progress("saving_measurement")
             check()
             identity = digest(
                 {

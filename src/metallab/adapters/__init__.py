@@ -127,6 +127,46 @@ def _metadata(metrics: dict, source: str) -> dict:
     }
 
 
+def _matches_bridge_revision(ready, commit):
+    revision = ready.get("runtime_commit")
+    return (
+        ready.get("bridge_protocol") == 1
+        and isinstance(revision, str)
+        and re.fullmatch("[0-9a-f]{7,40}", revision)
+        and commit.startswith(revision)
+    )
+
+
+def mlxl3_progress(commit, model_path, report):
+    """Observe complete bridge events without persisting raw output or token text."""
+    ready = False
+    generated = False
+
+    def observe(line: bytes):
+        nonlocal ready, generated
+        if generated:
+            return
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            return
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        if kind == "loading" and event.get("model") == model_path and not ready:
+            report("loading_model")
+        elif (
+            kind == "ready" and event.get("model") == model_path and _matches_bridge_revision(event, commit)
+        ):
+            ready = True
+            report("model_ready")
+        elif ready and kind == "delta" and event.get("request_id") == "measurement" and event.get("text"):
+            generated = True
+            report("generating")
+
+    return observe
+
+
 def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> dict:
     try:
         events = [json.loads(line) for line in data.splitlines() if line.strip()]
@@ -141,12 +181,7 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
         (done,) = [
             e for e in events if e.get("type") == "complete" and e.get("request_id") == "measurement"
         ]
-        rev = ready.get("runtime_commit", "")
-        if (
-            ready["bridge_protocol"] != 1
-            or not re.fullmatch("[0-9a-f]{7,40}", rev)
-            or not commit.startswith(rev)
-        ):
+        if not _matches_bridge_revision(ready, commit):
             raise AdapterError(
                 "runtime_revision_mismatch", "The bridge identity differs from the pinned runtime."
             )
@@ -309,6 +344,7 @@ def benchmark(
     timeout: float = 120,
     workdir=None,
     _cpu_sample: Path | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict:
     deadline = time.monotonic() + timeout
     if not 0 < timeout <= 86400:
@@ -418,6 +454,9 @@ def benchmark(
                 guard=True,
                 cpu_sample=_cpu_sample,
                 disable_allocator_cache=low_memory,
+                on_stdout_line=mlxl3_progress(engine["commit"], model["path"], progress)
+                if progress
+                else None,
             )
             result = parse_mlxl3(output, engine["commit"], model["path"], limit)
             effective.update({"context_length": context, "mtp": False, "dflash2": False, "mcp": False})

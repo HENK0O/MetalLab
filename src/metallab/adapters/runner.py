@@ -64,6 +64,7 @@ def execute(
     guard: bool = False,
     disable_allocator_cache: bool = False,
     cpu_sample: Path | None = None,
+    on_stdout_line: Callable[[bytes], None] | None = None,
 ) -> bytes:
     if not Path(argv[0]).is_absolute() or not 0 < timeout <= 86400:
         raise AdapterError("invalid_plan", "Supply an absolute registered runtime and a finite timeout.")
@@ -121,6 +122,7 @@ def execute(
         finally:
             os.close(read_fd)
         output = bytearray()
+        line_start = 0
         errors = bytearray()
         next_guard = time.monotonic() + 2
         assert proc.stdout is not None and proc.stderr is not None
@@ -147,6 +149,10 @@ def execute(
                             raise AdapterError(
                                 "output_limit", "The child exceeded the bounded output channel."
                             )
+                        if on_stdout_line and key.data is output and b"\n" in chunk:
+                            while (line_end := output.find(b"\n", line_start)) != -1:
+                                on_stdout_line(bytes(output[line_start:line_end]))
+                                line_start = line_end + 1
             if proc.returncode:
                 if b"No Metal device" in errors:
                     raise AdapterError(

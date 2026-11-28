@@ -465,3 +465,82 @@ test("theme settings apply distinct palettes and restore the selected theme", as
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(420);
 });
+
+test("baseline progress distinguishes a queued job from a confirmed model load", async ({
+  page,
+  agent,
+}) => {
+  const baseline = {
+    id: "baseline-job",
+    kind: "baseline",
+    status: "queued",
+    measurement_phase: "",
+    model_loaded_at: "",
+  };
+  const investigation = {
+    id: "example-investigation",
+    name: "Example model",
+    status: "benchmarking",
+    baseline_job_id: baseline.id,
+    engine_id: "example-engine",
+    reason: "",
+  };
+  await page.route("**/api/v1/state", async (route) => {
+    await route.fulfill({
+      json: {
+        fixture: false,
+        engines: [],
+        models: [],
+        workloads: [],
+        runs: [],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: {},
+        investigations: [investigation],
+        jobs: [
+          baseline,
+          {
+            id: "index-job",
+            kind: "index",
+            target_id: investigation.engine_id,
+            status: "running",
+          },
+        ],
+      },
+    });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await expect(
+    page.getByText("Baseline queued", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/indexing the engine source/)).toBeVisible();
+
+  baseline.status = "running";
+  baseline.measurement_phase = "loading_model";
+  await page.reload();
+  await expect(page.getByText("Loading model", { exact: true })).toBeVisible();
+
+  baseline.measurement_phase = "model_ready";
+  baseline.model_loaded_at = "2026-01-01T00:00:00Z";
+  await page.reload();
+  await expect(page.getByText("Model ready", { exact: true })).toBeVisible();
+
+  baseline.status = "failed";
+  baseline.measurement_phase = "loading_model";
+  baseline.model_loaded_at = "";
+  investigation.status = "failed";
+  investigation.reason = "macOS reports memory pressure.";
+  await page.reload();
+  await expect(
+    page.getByText(investigation.reason, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/No model-load confirmation was recorded/),
+  ).toBeVisible();
+});

@@ -10,6 +10,7 @@ from metallab.adapters import (
     AdapterError,
     benchmark,
     inspect_model,
+    mlxl3_progress,
     parse_mlx,
     parse_mlxl3,
     probe,
@@ -108,6 +109,29 @@ def test_native_report_edges():
     for data in (b"", b"[]", b"{partial", json.dumps(ready).encode()):
         with pytest.raises(AdapterError):
             parse_mlxl3(data, "12345678", "/local/model", 3)
+
+
+def test_bridge_reports_complete_progress_lines_even_when_runtime_aborts():
+    phase_events = []
+    callback = mlxl3_progress("1234567890abcdef", "/local/inkling", phase_events.append)
+    payload = [
+        {"type": "loading", "model": "/local/inkling"},
+        {"type": "ready", "model": "/different", "bridge_protocol": 1, "runtime_commit": "12345678"},
+        {"type": "ready", "model": "/local/inkling", "bridge_protocol": 1, "runtime_commit": "unmatched"},
+        {"type": "delta", "request_id": "measurement", "text": "Output before readiness"},
+        {"type": "ready", "model": "/local/inkling", "bridge_protocol": 1, "runtime_commit": "12345678"},
+        {"type": "delta", "request_id": "another_request", "text": "Unrelated output"},
+        {"type": "delta", "request_id": "measurement", "text": "First output"},
+    ]
+    script = (
+        "import json,sys,time; events=json.loads(sys.argv[1]); "
+        "first=json.dumps(events[0]); print(first[:12],end='',flush=True); time.sleep(.04); "
+        "print(first[12:],flush=True); "
+        "[print(json.dumps(event),flush=True) for event in events[1:]]; sys.exit(7)"
+    )
+    with pytest.raises(AdapterError, match="status 7"):
+        execute([sys.executable, "-I", "-c", script, json.dumps(payload)], on_stdout_line=callback)
+    assert phase_events == ["loading_model", "model_ready", "generating"]
 
 
 def test_stream_parser_eos_nan_and_invalid_times():

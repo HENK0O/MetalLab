@@ -38,7 +38,7 @@ const activeStatuses = [
 const phases: Record<string, string> = {
   queued: "Waiting for the agent.",
   preparing: "Checking the model and resolving the local engine.",
-  benchmarking: "Measuring the baseline on this Mac.",
+  benchmarking: "Waiting for the baseline job to report its progress.",
   analyzing: "Checking revision-specific evidence.",
   experimenting: "Testing eligible changes against the measured baseline.",
 };
@@ -324,6 +324,118 @@ function ExperimentResult({ experiment }: { experiment: Entry }) {
     </article>
   );
 }
+const measurementPhases: Record<string, { label: string; message: string }> = {
+  launching_runtime: {
+    label: "Launching runtime",
+    message:
+      "Starting the registered runtime. Waiting for it to report a model load.",
+  },
+  loading_model: {
+    label: "Loading model",
+    message:
+      "The runtime reported that loading started. Waiting for its readiness confirmation.",
+  },
+  model_ready: {
+    label: "Model ready",
+    message:
+      "The runtime confirmed that the selected model is loaded and ready.",
+  },
+  generating: {
+    label: "Generating tokens",
+    message:
+      "The model is ready and the runtime has delivered output for this request.",
+  },
+  saving_measurement: {
+    label: "Saving measurement",
+    message:
+      "The runtime returned a valid measurement. Saving its samples and artifacts.",
+  },
+};
+
+function investigationProgress(
+  investigation: Entry,
+  workspace: Workspace,
+): { label: string; message: string; load?: string } {
+  const status = string(investigation.status, "queued");
+  const job = workspace.jobs.find(
+    (j) => j.id === investigation.baseline_job_id,
+  );
+  const run = workspace.runs.find((r) => r.id === investigation.run_id);
+  const jobStatus = string(job?.status, string(run?.status));
+  const phase = string(job?.measurement_phase);
+  const ready =
+    !!string(job?.model_loaded_at) ||
+    ["model_ready", "generating", "saving_measurement"].includes(phase) ||
+    list(run?.samples).some((sample) => {
+      const sampleMetrics = object(object(sample).metrics);
+      return (
+        number(sampleMetrics.load_ms) !== undefined ||
+        number(sampleMetrics.prefill_tps) !== undefined
+      );
+    });
+  const endedEarly = (state: string) =>
+    ["failed", "cancelled", "interrupted"].includes(state);
+  if (
+    endedEarly(status) ||
+    (status === "benchmarking" && endedEarly(jobStatus))
+  ) {
+    const label = endedEarly(status) ? status : "Baseline " + jobStatus;
+    const message = string(
+      investigation.reason,
+      string(job?.reason, "This investigation ended before completion."),
+    );
+    const load = ready
+      ? "The model loaded during the baseline before the investigation stopped."
+      : phase === "loading_model"
+        ? "The runtime started loading the model. No model-load confirmation was recorded."
+        : "No model-load confirmation was recorded for this baseline.";
+    return { label, message, load };
+  }
+  if (status === "benchmarking") {
+    if (jobStatus === "queued") {
+      const indexing = workspace.jobs.some(
+        (j) =>
+          j.kind === "index" &&
+          j.target_id === investigation.engine_id &&
+          ["preparing", "running", "validating"].includes(string(j.status)),
+      );
+      return {
+        label: "Baseline queued",
+        message: indexing
+          ? "The agent is indexing the engine source. The baseline is waiting for the measurement worker."
+          : "The baseline is waiting for the measurement worker.",
+      };
+    }
+    if (jobStatus === "completed")
+      return {
+        label: "Baseline complete",
+        message:
+          "The baseline finished. Waiting for the agent to review its results.",
+      };
+    if (measurementPhases[phase]) return measurementPhases[phase];
+    if (ready) return measurementPhases.model_ready;
+    if (jobStatus === "preparing")
+      return {
+        label: "Preparing baseline",
+        message:
+          "The scheduler claimed the baseline job and is preparing the measurement.",
+      };
+    if (jobStatus === "running" || jobStatus === "validating")
+      return {
+        label: "Baseline active",
+        message:
+          "The baseline job is active. No model-load confirmation has been recorded yet.",
+      };
+    return {
+      label: "Awaiting baseline",
+      message: "Waiting for the agent to report the baseline job state.",
+    };
+  }
+  return {
+    label: status,
+    message: string(investigation.reason, phases[status] ?? ""),
+  };
+}
 function Investigation({
   investigation,
   workspace,
@@ -336,6 +448,7 @@ function Investigation({
   const state = string(investigation.status, "queued"),
     active = activeStatuses.includes(state),
     findings = list(investigation.findings).map(object);
+  const progress = investigationProgress(investigation, workspace);
   const run = workspace.runs.find((r) => r.id === investigation.run_id);
   const experiment = workspace.experiments.find(
     (e) => e.id === investigation.experiment_id,
@@ -344,14 +457,15 @@ function Investigation({
     <div className="optimization-progress">
       <Section
         title={active ? "Investigation progress" : "Investigation results"}
-        action={<Tag value={state} />}
+        action={<Tag value={progress.label} />}
       >
         <div className="padded">
           <h3>{title(investigation)}</h3>
           <p className="note">{displayDate(investigation.created_at)}</p>
-          <p role="status">
-            {string(investigation.reason, phases[state] ?? "")}
-          </p>
+          <div role="status">
+            <p>{progress.message}</p>
+            {progress.load && <p>{progress.load}</p>}
+          </div>
           {active && (
             <ActionForm
               secondary
@@ -477,7 +591,7 @@ export function LocalModels({
                 {title(item)} <ChevronRight size={13} />
               </a>
               <span>{displayDate(item.created_at)}</span>
-              <Tag value={item.status} />
+              <Tag value={investigationProgress(item, workspace).label} />
             </div>
           ))}
         </Section>

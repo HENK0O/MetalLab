@@ -413,3 +413,55 @@ test("model discovery shows incompatible local weights before any benchmark", as
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test("theme settings apply distinct palettes and restore the selected theme", async ({
+  page,
+  agent,
+}) => {
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "dusk");
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Theme", exact: true }).click();
+
+  await page.setViewportSize({ width: 420, height: 860 });
+  const group = page.getByRole("group", { name: "Theme", exact: true });
+  const palettes = ["Dusk", "Ember", "Ocean", "Orchid", "Aurora", "Daybreak"];
+  const gradients = new Set<string>();
+  for (const name of palettes) {
+    const option = group.getByRole("radio", { name, exact: true });
+    await option.check();
+    await expect(option).toBeChecked();
+    await expect(root).toHaveAttribute("data-theme", name.toLowerCase());
+    gradients.add(
+      await page
+        .locator(".workbench")
+        .evaluate((entry) => getComputedStyle(entry).backgroundImage),
+    );
+  }
+  expect(gradients.size).toBe(palettes.length);
+  expect(
+    [...gradients].every((value) => value.includes("radial-gradient")),
+  ).toBe(true);
+  await expect(root).toHaveCSS("color-scheme", "light");
+  await page.reload();
+  await expect(group.getByRole("radio", { name: "Daybreak" })).toBeChecked();
+  await page.getByRole("link", { name: "General", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Workspace", exact: true }),
+  ).toBeVisible();
+  await expect(root).toHaveAttribute("data-theme", "daybreak");
+  await page.getByRole("link", { name: "Theme", exact: true }).click();
+  const ocean = group.getByRole("radio", { name: "Ocean", exact: true });
+  await ocean.focus();
+  await page.keyboard.press("Space");
+  await expect(ocean).toBeChecked();
+  await page.reload();
+  await expect(root).toHaveAttribute("data-theme", "ocean");
+  await expect(root).toHaveCSS("color-scheme", "dark");
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(420);
+});

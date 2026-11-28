@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choose a gradient palette in Settings → Theme. The browser remembers the selection.
 - Open the dark workspace directly at model discovery. Find local checkpoints, measure a model and view optimization findings from Setup.
 - Use the detected MLXL3 Desktop engine for runtime measurements. A matching checkout adds source evidence, and manual revision selection lives in Advanced setup.
 

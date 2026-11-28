@@ -34,8 +34,10 @@ import { ActionForm, Brand, Failure } from "./components";
 import { Setup, Settings } from "./setup";
 import { Runs } from "./runs";
 import { Evidence, Experiments, Research } from "./investigation";
+import { restoreTheme } from "./theme";
 import "./style.css";
 
+restoreTheme();
 const bootstrap = initialToken();
 const icons = {
   Setup: FolderOpen,

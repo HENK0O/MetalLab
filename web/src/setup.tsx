@@ -1,3 +1,4 @@
+import { ThemeSettings } from "./theme-settings";
 import { LocalModels } from "./local-models";
 import { RecoveryInventory } from "./maintenance";
 import { useEffect, useRef, useState } from "react";
@@ -390,13 +391,40 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
     </>
   );
 }
-export function Settings({ workspace: w }: ViewProps) {
+export function Settings({ workspace: w, selected }: ViewProps) {
+  const showTheme = selected === "theme";
   return (
     <>
       <Heading
         title="Settings"
-        description="Inspect this agent’s configuration, execution permissions, and hardware capabilities."
+        description="Choose your appearance and inspect the local agent’s configuration."
       />
+      <nav className="tabbar settings-tabs" aria-label="Settings sections">
+        <a
+          href={link("Settings")}
+          aria-current={!showTheme ? "page" : undefined}
+        >
+          General
+        </a>
+        <a
+          href={link("Settings", "theme")}
+          aria-current={showTheme ? "page" : undefined}
+        >
+          Theme
+        </a>
+      </nav>
+      {showTheme ? <ThemeSettings /> : <GeneralSettings workspace={w} />}
+    </>
+  );
+}
+
+function GeneralSettings({
+  workspace: w,
+}: {
+  workspace: ViewProps["workspace"];
+}) {
+  return (
+    <>
       <Section title="Workspace">
         <Properties
           value={{

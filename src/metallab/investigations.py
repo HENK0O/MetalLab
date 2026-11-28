@@ -5,7 +5,7 @@ from pathlib import Path
 from .contracts import EngineInput, WorkloadInput
 from .store import Problem
 
-ACTIVE = {"queued", "preparing", "benchmarking", "experimenting"}
+ACTIVE = {"queued", "preparing", "benchmarking", "analyzing", "experimenting"}
 WORKING = {"queued", "running", "preparing", "validating"}
 
 
@@ -74,7 +74,14 @@ def queue(lab, db, params):
         raise Problem(
             "investigation_active", "Wait for the current optimization check or cancel it first.", 409
         )
-    engine = registered_engine(lab.s, db, candidate["kind"], params.get("engine_id"))
+    research = params.get("research")
+    if research and research.get("profile") == "desktop" and candidate["kind"] != "mlxl3":
+        raise Problem("unsupported_profile", "MLXL3 Desktop settings apply to EXL3 models.")
+    engine = (
+        None
+        if research and research.get("checkout")
+        else registered_engine(lab.s, db, candidate["kind"], params.get("engine_id"))
+    )
     item = lab.s.add(
         db,
         "investigations",
@@ -85,6 +92,7 @@ def queue(lab, db, params):
             "engine_id": engine["id"] if engine else None,
             "status": "queued",
             "findings": [],
+            **({"research": research} if research is not None else {}),
         },
         {"engine": engine["id"]} if engine else None,
     )
@@ -102,15 +110,25 @@ def prepare(lab, item, check):
         with lab.s.connection() as db:
             engine = lab.s.get(db, item["engine_id"], "engines")
     else:
-        found = discovery.find_engine(item["adapter"], project_root=Path.cwd())
-        if not found["ready"]:
+        research = item.get("research") or {}
+        checkout = research.get("checkout")
+        if checkout and research.get("runtime"):
+            found = {
+                "ready": True,
+                "path": checkout,
+                "executable": research["runtime"],
+                "revision": research.get("revision") or "HEAD",
+            }
+        else:
+            found = discovery.find_engine(item["adapter"], project_root=Path.cwd())
+        if not found["ready"] and not (checkout and found.get("executable") and found.get("revision")):
             raise Problem("engine_required", found["reason"])
-        if found.get("path"):
+        if checkout or found.get("path"):
             params = EngineInput(
                 adapter=item["adapter"],
-                path=found["path"],
+                path=checkout or found["path"],
                 executable=found["executable"],
-                revision=found["revision"],
+                revision=research.get("revision") or found["revision"],
             )
             prepared_engine = lab.prepare_engine(params.model_dump())
         else:
@@ -135,9 +153,26 @@ def prepare(lab, item, check):
         prompt = "A cache stores frequently used values, so a program can retrieve them quickly. " * 18
     else:
         prompt = "Explain in one sentence how a cache helps a program run faster."
-    workload = WorkloadInput(name="Quick optimization check", prompt=prompt, max_tokens=16).model_dump()
+    research = item.get("research")
+    profile = None
+    if research is not None and item["adapter"] == "mlxl3" and research.get("profile") != "controlled":
+        from .adapters import desktop_runtime_profile
+
+        profile = desktop_runtime_profile(prepared_model, engine or prepared_engine)
+        if not profile.get("available", False):
+            if research.get("profile") == "desktop":
+                raise Problem(
+                    "profile_unavailable",
+                    "No usable MLXL3 Desktop profile was found. Select Controlled baseline or configure the profile in MLXL3 Desktop.",
+                )
+            profile = None
+    workload = WorkloadInput(
+        name="Optimization research baseline" if research is not None else "Quick optimization check",
+        prompt=(research or {}).get("prompt") or prompt,
+        max_tokens=(research or {}).get("max_tokens", 16),
+    ).model_dump()
     limit = prepared_model.get("context_limit")
-    if isinstance(limit, int) and limit < 512:
+    if isinstance(limit, int) and limit < 512 and not (research or {}).get("prompt"):
         workload.update(
             prompt="Explain how a cache helps a program.", max_tokens=min(16, max(1, limit // 4))
         )
@@ -148,7 +183,7 @@ def prepare(lab, item, check):
             raise Problem("cancelled", "Cancelled before the baseline started.")
         lab.ensure_real(db)
         if engine is None:
-            engine = registered_engine(lab.s, db, item["adapter"]) or lab.save_engine(db, prepared_engine)
+            engine = lab.save_engine(db, prepared_engine)
         model = next(
             (
                 m
@@ -162,6 +197,7 @@ def prepare(lab, item, check):
             db,
             {"engine_id": engine["id"], "model_id": model["id"], "workload_id": work["id"]},
             investigation_id=item["id"],
+            runtime_profile=profile,
         )
         lab.s.update(
             db,
@@ -178,7 +214,7 @@ def cancel(lab, db, rid):
     item = lab.s.get(db, rid, "investigations")
     if item["status"] not in ACTIVE:
         return item
-    for field in ("job_id", "baseline_job_id", "experiment_job_id"):
+    for field in ("job_id", "baseline_job_id", "experiment_job_id", "analysis_job_id"):
         if item.get(field):
             lab.cancel(db, item[field])
     return lab.end(db, item, "cancelled", "Optimization check cancelled.")
@@ -249,6 +285,26 @@ def advance(lab):
                 else lab.s.get(db, item["experiment_id"], "experiments")
             )
             if child["status"] in WORKING:
+                continue
+            if item.get("research") is not None and item["status"] == "benchmarking":
+                lab.s.update(
+                    db,
+                    rid,
+                    status="analyzing",
+                    **(
+                        {"findings": findings_for(lab.s, db, item, run)}
+                        if run["status"] == "completed"
+                        else {}
+                    ),
+                )
+                job = lab.job(db, "optimization_research", rid)
+                lab.s.update(db, rid, analysis_job_id=job["id"])
+                lab.s.event(
+                    db,
+                    rid,
+                    "analyzing",
+                    "Reviewing connected source, measured behavior and relevant optimization evidence.",
+                )
                 continue
             if child["status"] != "completed":
                 lab.end(db, item, child["status"], child.get("reason") or "Measurement ended early.")

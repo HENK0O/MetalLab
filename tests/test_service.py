@@ -282,3 +282,102 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     assert cancelled["status"] == "cancelled"
     assert client.get("/api/v1/runs/" + cancelled["run_id"]).json()["status"] == "cancelled"
     assert worker.step() is False
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monkeypatch, measured):
+    import subprocess
+
+    from metallab import adapters, discovery, investigations, science
+
+    repository = tmp_path / "engine"
+    repository.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+    git("init")
+    (repository / "inference.py").write_text(
+        "def prefill_step_size():\n    # Evaluate prompt cache in chunks.\n    return 2048\n"
+    )
+    (repository / "opti.md").write_text("Tested chunked prefill. Exact token outputs are required.\n")
+    git("add", ".")
+    git("-c", "user.name=Example", "-c", "user.email=dev@example.invalid", "commit", "-m", "Record prefill")
+    app = make_app(tmp_path / "workspace")
+    lab = app.state.lab
+    worker = app.state.worker
+    checkpoint = tmp_path / "weights"
+    checkpoint.mkdir()
+    candidate = {"path": str(checkpoint), "name": "Example local model", "kind": "mlx-lm", "ready": True}
+    monkeypatch.setattr(discovery, "inspect_candidate", lambda _: candidate)
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
+    lab.prepare_model = lambda path: {
+        "path": path,
+        "name": "Example local model",
+        "kind": "mlx-lm",
+        "files": {},
+        "context_limit": 2048,
+        "fingerprint": "example-model-fingerprint",
+    }
+    snapshot = science.snapshot(repository, "HEAD", lab.s.root / "sources")
+    with lab.s.transaction() as db:
+        engine = lab.save_engine(
+            db,
+            {
+                "kind": "mlx-lm",
+                "adapter": "mlx-lm",
+                "path": snapshot["path"],
+                "runtime": __file__,
+                "snapshot": snapshot,
+                "commit": snapshot["commit"],
+            },
+        )
+    native = adapters.benchmark
+
+    def measurement(engine, _model, workload, config, **kwargs):
+        if not measured:
+            raise adapters.AdapterError("memory_pressure", "The test runtime stopped.")
+        record = native({"kind": "fixture"}, {"kind": "fixture"}, workload, config, **kwargs)
+        return {**record, "adapter": engine["kind"], "engine_commit": engine["commit"]}
+
+    monkeypatch.setattr(adapters, "benchmark", measurement)
+    client = TestClient(
+        app,
+        base_url="http://127.0.0.1:8765",
+        headers={"Authorization": "Bearer " + app.state.auth.cli},
+    )
+    start = client.post(
+        "/api/v1/investigations",
+        json={
+            "model_path": str(checkpoint),
+            "engine_id": engine["id"],
+            "research": {
+                "profile": "controlled",
+                "objective": "prefill_tps",
+                "max_tokens": 8,
+                "goal": "Check cache behavior.",
+                "prompt": "This private workload text stays out of the report.",
+            },
+        },
+    )
+    assert start.status_code == 200, start.text
+    rid = start.json()["id"]
+    while worker.step():
+        investigations.advance(lab)
+    detail = client.get(f"/api/v1/investigations/{rid}").json()
+    assert detail.get("status") == "completed", detail
+    assert detail["research_summary"]["baseline_status"] == ("completed" if measured else "failed")
+    assert detail["research_summary"]["commit"] == snapshot["commit"]
+    markdown = client.get(f"/api/v1/investigations/{rid}/report")
+    assert markdown.is_success
+    assert "attachment;" in markdown.headers["content-disposition"]
+    assert "# MetalLab optimization investigation" in markdown.text
+    assert snapshot["commit"] in markdown.text and "private workload text" not in markdown.text
+    config = client.get(f"/api/v1/investigations/{rid}/report?format=json").json()
+    if measured:
+        assert config["baseline"]["metrics"]["prefill_tps"] > 0
+    else:
+        assert config["baseline"]["metrics"] == {}
+        assert "The test runtime stopped." in markdown.text
+    assert config["public"]["calls"] == 0
+    assert config["engine"]["source_connected"] is True

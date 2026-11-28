@@ -383,6 +383,8 @@ class Scheduler:
             try:
                 self.execute(job)
                 state, reason, guard = "completed", "Execution completed.", False
+                if job["kind"] == "optimization_research":
+                    reason = "Optimization report ready."
             except Exception as exc:  # noqa: BLE001 - persist failures at the job boundary
                 state = "failed"
                 if isinstance(exc, Problem) and exc.code in ("cancelled", "paused", "interrupted"):
@@ -430,7 +432,8 @@ class Scheduler:
                 session = None
                 sid = None
             else:
-                self.s.update(db, rid, status="running")
+                if job["kind"] != "optimization_research":
+                    self.s.update(db, rid, status="running")
                 run = target if job["kind"] == "baseline" else self.s.get(db, target["run_id"])
                 engine = self.s.get(db, run["engine_id"])
                 model = self.s.get(db, run["model_id"])
@@ -482,6 +485,12 @@ class Scheduler:
         if preparing_investigation:
             investigations.prepare(self.lab, target, check)
             return
+        if job["kind"] == "optimization_research":
+            from . import research_agent
+
+            research_agent.execute(self.lab, target, run, engine, model, workload, check)
+            return
+        runtime_profile = run.get("runtime_profile")
         hardware = adapters.hardware_profile()
         manifest = {
             "version": 1,
@@ -495,6 +504,7 @@ class Scheduler:
             "condition": "fresh process and model per trial; OS caches uncontrolled",
             "quality": "Exact greedy token IDs, output length and stopping reason",
             "protocol": "paired-v1",
+            **({"runtime_profile": runtime_profile} if runtime_profile else {}),
         }
         with self.s.transaction() as db:
             self.s.update(db, rid, manifest=manifest)
@@ -513,6 +523,7 @@ class Scheduler:
                     run_id=run["id"],
                     cancelled=cancelled,
                     timeout=min(120, limit),
+                    runtime_profile=runtime_profile,
                 )
             check(True)
             with self.s.transaction() as db:
@@ -612,6 +623,7 @@ class Scheduler:
                     timeout=max(0.1, deadline - time.monotonic()),
                     workdir=scratch,
                     progress=report_progress if live_baseline else None,
+                    **({"runtime_profile": runtime_profile} if runtime_profile else {}),
                 )
             except Exception:
                 check(True)
@@ -627,6 +639,7 @@ class Scheduler:
                     "workload": spec,
                     "hardware": [hardware.get("chip"), hardware.get("arch"), hardware.get("os_build")],
                     "protocol": manifest["protocol"],
+                    **({"runtime_profile": runtime_profile} if runtime_profile else {}),
                 }
             )
             with self.s.transaction() as db:

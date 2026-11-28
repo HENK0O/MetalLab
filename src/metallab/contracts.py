@@ -24,7 +24,33 @@ class LocalModelSearch(Input):
     folder: str | None = Field(default=None, min_length=1, max_length=4096)
 
 
+class ResearchInput(Input):
+    checkout: str | None = Field(default=None, min_length=1, max_length=4096)
+    revision: str | None = Field(default=None, min_length=1, max_length=200)
+    runtime: str | None = Field(default=None, min_length=1, max_length=4096)
+    objective: Literal["decode_tps", "prefill_tps", "peak_memory_bytes", "ttft_ms"] = "decode_tps"
+    profile: Literal["desktop", "controlled"] | None = None
+    public_research: bool = False
+    provider_endpoint: str | None = Field(default=None, min_length=1, max_length=200)
+    provider_model: str | None = Field(default=None, min_length=1, max_length=100)
+    share_excerpts: bool = False
+    goal: str | None = Field(default=None, min_length=1, max_length=600)
+    prompt: str | None = Field(default=None, min_length=1, max_length=16384)
+    max_tokens: int = Field(default=64, ge=1, le=512)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if not self.checkout and (self.revision or self.runtime):
+            raise ValueError("Choose a repository checkout before overriding its revision or executable.")
+        if bool(self.provider_endpoint) != bool(self.provider_model):
+            raise ValueError("Provide both the local model endpoint and model alias.")
+        if self.share_excerpts and not self.provider_endpoint:
+            raise ValueError("Choose a local provider before sharing excerpts.")
+        return self
+
+
 class InvestigationInput(Input):
+    research: ResearchInput | None = None
     model_path: str = Field(min_length=1, max_length=4096)
     engine_id: str | None = Field(default=None, min_length=1, max_length=64)
 

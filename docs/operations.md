@@ -14,6 +14,14 @@ Select a model and **Find optimizations**. The guided check measures a fixed tex
 
 MetalLab uses a compatible registered engine first. MLXL3 Desktop can provide measurements on its own. A matching local checkout adds source evidence. For manual registration, Git revision defaults to the current committed state of your chosen checkout. This records the exact source used for evidence and comparisons. Choose another revision only to investigate a particular commit or tag.
 
+## Run the optimization agent
+
+Choose a local model and select **Run optimization agent**. Use a registered engine or connect the local Git checkout associated with your executable. MetalLab resolves this checkout to a commit and verifies that its code matches the runtime identity. An explicit executable is useful when benchmarking a custom build. Use **MLXL3 Desktop settings** for a Desktop-backed baseline or **Controlled baseline** for the minimal measurement profile. Confirm the imported settings and choose a prompt and token budget representative of your workload.
+
+The job records the baseline, then correlates runtime observations with implementation, tests and optimization history. It ranks follow-up experiments and records where each hypothesis needs further proof. Enable public research to allow a small number of searches for primary papers and upstream Git commits on generic inference topics. Repository snippets and user prompts are excluded from public queries. A compatible loopback model can propose additional evidence-linked experiments. Sharing bounded source excerpts with that local model requires a separate selection.
+
+MetalLab creates a Markdown report and a structured JSON file in the workspace. Open the completed investigation to download them. An early baseline failure still allows source analysis if the engine and workload were registered successfully. The report labels missing measurements and records which settings and revision were used.
+
 ## Fixture walkthrough
 
 1. Run `metallab --workspace ~/.metallab-demo serve --fixture --open`. The agent queues a synthetic baseline. The Runs view shows its job, metric units, quality and raw samples.

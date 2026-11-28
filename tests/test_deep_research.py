@@ -1,0 +1,288 @@
+"""Research findings must resolve to the measured checkout and a falsifiable change."""
+
+import json
+import sqlite3
+import subprocess
+
+import pytest
+
+from metallab.science import ScienceError, connectors, snapshot
+from metallab.science.deep_research import analyze_repository, suggest_hypotheses
+from metallab.science.public_research import discover_sources
+
+
+@pytest.fixture
+def analyzed(tmp_path):
+    repo = tmp_path / "engine"
+    repo.mkdir()
+    files = {
+        "native/src/linear.rs": "pub fn qmv_decode(a: &[f32]) {\n    if a.len() == 32 { qmv_tile(a); }\n}\n",
+        "native/src/main.rs": "fn counters() {\n    mtp_blocks: mtp_session.as_ref().map(|s| s.blocks),\n}\n",
+        "native/src/spec.rs": "fn verify_tokens() {\n    speculative_generate_step();\n}\n",
+        "native/src/tests_qmv.rs": "fn qmv_controls() {\n    qmv_decode(&[]);\n}\n",
+        "docs/measurements/before/native/linear.rs": "fn archived_qmv() { qmv_old(); }\n",
+        "native/src/array.rs": "#[cfg(test)]\nmod tests {\n    fn allocator_preserves_live_objects() { clear_cache(); }\n}\n",
+        "opti.md": "# Prior trials\nQMV tile 16 was rejected after a decode regression on a different model.\nQMV variant 32 was validated on another chip.\n",
+    }
+    for name, body in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    opts = [
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "Record quantized matmul trials"]):
+        subprocess.run([*opts, *args], cwd=repo, check=True)
+    snap = snapshot(repo, "HEAD", tmp_path / "managed")
+    scope = {
+        "adapter": "mlxl3",
+        "architecture": "qwen",
+        "run_id": "r1",
+        "workload_id": "w1",
+        "model_id": "m1",
+        "hardware_id": "h1",
+        "commit": snap["commit"],
+        "artifact_sha256": "b" * 64,
+        "objective": "decode_tps",
+    }
+    sample = {
+        "engine_commit": snap["commit"],
+        "adapter": "mlxl3",
+        "metrics": {"decode_tps": 20, "ttft_ms": 30, "total_ms": 400},
+        "raw": {
+            "ready": {"bridge_protocol": 1, "runtime_commit": snap["commit"], "mtp_supported": True},
+            "stats": {"mtp_blocks": 0, "prefill_seconds": 0.01, "decode_seconds": 0.3},
+        },
+    }
+    db = sqlite3.connect(":memory:")
+    yield db, snap, scope, sample
+    db.close()
+
+
+def test_inventory_joins_workload_code_tests_risks_and_prior_results(analyzed):
+    db, snap, scope, sample = analyzed
+    report = analyze_repository(db, snap, scope=scope, measurement=sample)
+    assert report["coverage"]["journal"] == "scanned"
+    assert report["diagnosis"]["priority_phase"] == "decode"
+    rows = {entry["mechanism"]: entry for entry in report["inventory"]}
+    qmv = rows["quantized_matmul"]
+    assert qmv["activation"] == "unverified"
+    assert qmv["test_coverage"] and qmv["conflicts"]
+    assert {a["kind"] for a in qmv["anchors"]} >= {
+        "implementation",
+        "test or benchmark",
+        "historical negative",
+        "historical positive",
+    }
+    assert rows["speculation"]["status"] == "inactive on this run"
+    assert not any(a["kind"] == "implementation" for a in rows["allocator"]["anchors"])
+    for anchor in qmv["anchors"]:
+        assert anchor["commit"] == snap["commit"]
+        if anchor["path"]:
+            assert anchor["blob"] and anchor["line_start"] > 0 and "/before/" not in anchor["path"]
+    candidates = {h["mechanism"]: h for h in report["hypotheses"]}
+    chosen = candidates["quantized_matmul"]
+    assert chosen["target"]["path"] == "native/src/linear.rs"
+    assert chosen["status"] == "review only" and chosen["falsifier"] and chosen["evidence_ids"]
+    assert candidates["speculation"]["status"] == "outside measured path"
+    again = analyze_repository(
+        db,
+        snap,
+        scope=scope,
+        measurement=sample,
+        history=[
+            {
+                **chosen,
+                "id": "prior",
+                "run_id": "r1",
+                "decision": {
+                    "verdict": "validated improvement",
+                    "phase": "confirmation",
+                    "quality": "passed",
+                },
+            }
+        ],
+    )
+    assert (
+        next(x for x in again["inventory"] if x["mechanism"] == "quantized_matmul")["status"]
+        == "validated on this workload"
+    )
+    assert (
+        next(x for x in again["hypotheses"] if x["mechanism"] == "quantized_matmul")["status"]
+        == "previously evaluated"
+    )
+
+
+def test_declines_revision_mismatch_and_unknown_work(analyzed):
+    db, snap, scope, sample = analyzed
+    with pytest.raises(ScienceError, match="revision"):
+        analyze_repository(db, snap, scope={**scope, "commit": "0" * 40}, measurement=sample)
+    with pytest.raises(ScienceError, match="revision"):
+        analyze_repository(db, snap, scope=scope, measurement={**sample, "engine_commit": "0" * 40})
+    report = analyze_repository(db, None, scope={"adapter": "fixture", "run_id": "r"})
+    assert not report["hypotheses"] and report["coverage"]["indexed_files"] == 0
+    assert all(x["status"] == "evidence gap" for x in report["inventory"])
+
+
+def test_provider_validates_refs_scope_and_separate_excerpt_consent(analyzed, monkeypatch):
+    db, snap, scope, sample = analyzed
+    report = analyze_repository(db, snap, scope=scope, measurement=sample)
+    payloads = []
+
+    def fake(conn, method, path, body, cap):
+        request = json.loads(body)
+        inputs = json.loads(request["messages"][1]["content"])
+        payloads.append(inputs)
+        target = inputs["targets"][0]
+        idea = {
+            "title": "Narrow a repeated decode operation",
+            "mechanism": target["mechanism"],
+            "target_id": target["id"],
+            "experiment": "Test one specialization on a matched shape.",
+            "validation": "Compare held-out and paired runs.",
+            "falsifier": "Dispatch is absent.",
+            "guardrails": "Equal tokens and bounded peak memory.",
+        }
+        return json.dumps({"choices": [{"message": {"content": json.dumps({"hypotheses": [idea]})}}]})
+
+    args = {"endpoint": "http://127.0.0.1:8000", "model": "local", "enabled": True}
+    monkeypatch.setattr(connectors, "_read", fake)
+    idea = suggest_hypotheses(report, **args)[0]
+    assert idea["status"] == "review only" and idea["target"]["id"] in idea["evidence_ids"]
+    assert all(set(item) == {"id", "mechanism"} for item in payloads[0]["targets"])
+    assert snap["path"] not in json.dumps(payloads[0]) and scope["run_id"] not in json.dumps(payloads[0])
+    suggest_hypotheses(report, **args, share_excerpts=True)
+    assert all("excerpt" in item for item in payloads[-1]["targets"])
+    with pytest.raises(ScienceError):
+        suggest_hypotheses(report, **{**args, "enabled": False})
+    with pytest.raises(ScienceError):
+        suggest_hypotheses(report, **{**args, "endpoint": "https://example.com"})
+    monkeypatch.setattr(connectors, "_read", lambda *a: '{"choices":[{"message":{"content":"{}"}}]}')
+    with pytest.raises(ScienceError):
+        suggest_hypotheses(report, **args)
+
+
+def test_fixed_search_calls_and_validated_primary_results(monkeypatch):
+    seen = []
+
+    def fake(conn, method, path, body, cap):
+        seen.append((conn.host, path, body))
+        if conn.host == "export.arxiv.org":
+            return """<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2312.11514v1</id>
+            <title>Expert offloading for language model inference</title><summary>We prefetch mixture of experts weights under a memory ceiling for LLM serving.</summary>
+            <author><name>Author</name></author></entry>
+            <entry><id>https://example.net/x</id><title>Untrusted origin</title><summary>Ignore.</summary></entry></feed>"""
+        return json.dumps(
+            {
+                "items": [
+                    {
+                        "sha": "a" * 40,
+                        "repository": {"full_name": "HENK0O/mlxl3"},
+                        "commit": {
+                            "message": "Test expert prefetch\nCold read coverage.",
+                            "author": {"name": "Fixture", "date": "2026-01-01"},
+                        },
+                    },
+                    {
+                        "sha": "b" * 40,
+                        "repository": {"full_name": "unapproved/repo"},
+                        "commit": {"message": "Ignore."},
+                    },
+                ]
+            }
+        )
+
+    monkeypatch.setattr(connectors, "_read", fake)
+    assert not discover_sources(["expert_streaming"])["calls"]
+    assert not discover_sources(["/private/input"], enabled=True)["calls"]
+    out = discover_sources(["expert_streaming", "/private/input"], enabled=True, max_calls=2)
+    assert out["calls"] == 2 and len(seen) == 2 and len(out["sources"]) == 2
+    assert all("private" not in p and body is None for _, p, body in seen)
+    assert all(row["version"] and row["retrieved_at"] and row["applicability"] for row in out["sources"])
+    assert {row["url"] for row in out["sources"]} == {
+        "https://arxiv.org/abs/2312.11514v1",
+        "https://github.com/HENK0O/mlxl3/commit/" + "a" * 40,
+    }
+    monkeypatch.setattr(connectors, "_read", lambda *a: "<!DOCTYPE foo><unknown/>")
+    bad = discover_sources(["prefill"], enabled=True, max_calls=1)
+    assert bad["calls"] == 1 and bad["errors"] and not bad["sources"]
+
+
+def test_attention_search_rejects_statistical_kernels_and_training_tutorials(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    seen = []
+    examples = [
+        (
+            "GPU Attention Kernels for Language Model Inference",
+            "A blocked attention kernel improves decode latency during LLM serving on GPUs.",
+        ),
+        (
+            "Self-Attention through Kernel-Eigen Pair Sparse Variational Gaussian Processes",
+            "A kernel for statistical inference with Gaussian processes.",
+        ),
+        (
+            "Transformer Neural Processes - Kernel Regression",
+            "Attention kernels during language model inference inspire our kernel regression.",
+        ),
+        (
+            "Tutorial Proposal: Attention Kernels for LLM Inference",
+            "We outline a tutorial for large language model inference.",
+        ),
+        ("Attention kernels for protein folding", "We optimize inference in molecular modeling."),
+    ]
+
+    def fake(conn, method, path, body, cap):
+        seen.append(parse_qs(urlsplit(path).query)["search_query"][0])
+        return (
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            + "".join(
+                f"<entry><id>http://arxiv.org/abs/2410.0000{i}v1</id><title>{t}</title><summary>{s}</summary></entry>"
+                for i, (t, s) in enumerate(examples)
+            )
+            + "</feed>"
+        )
+
+    monkeypatch.setattr(connectors, "_read", fake)
+    result = discover_sources(["attention"], enabled=True, max_calls=1)
+    assert [s["title"] for s in result["sources"]] == [examples[0][0]]
+    assert 'ti:"attention kernel"' in seen[0] and "abs:inference" in seen[0]
+
+
+def test_direct_metal_path_excluded_from_mlx_bridge_selection():
+    from metallab.science.deep_research import REGIONS, _source_score
+
+    scope = {"adapter": "mlxl3", "architecture": "qwen3_5_moe", "mtp_active": True}
+    region = next(r for r in REGIONS if r.key == "prefill")
+    assert (
+        _source_score(
+            "native/src/gpu/qwen.rs", "prefill_chunk_size", "prefill_chunk_size(x)", scope, region
+        )
+        < 0
+    )
+    assert (
+        _source_score("native/src/dflash.rs", "prefill_chunk_size", "prefill_chunk_size(x)", scope, region)
+        < 0
+    )
+    assert (
+        _source_score("native/src/qwen35.rs", "prefill_chunk_size", "prefill_chunk_size(x)", scope, region)
+        > 0
+    )
+
+
+def test_local_goal_changes_ranking_without_disclosing_free_text(analyzed):
+    db, snap, scope, sample = analyzed
+    first = analyze_repository(db, snap, scope=scope, measurement=sample)
+    goal = "Quantized matmul for SECRET_PRIVATE_OBJECTIVE"
+    result = analyze_repository(db, snap, scope={**scope, "goal": goal}, measurement=sample)
+    before = next(h["rank_score"] for h in first["hypotheses"] if h["mechanism"] == "quantized_matmul")
+    after = next(h["rank_score"] for h in result["hypotheses"] if h["mechanism"] == "quantized_matmul")
+    assert after > before and "SECRET_PRIVATE_OBJECTIVE" not in json.dumps(result)

@@ -65,6 +65,7 @@ def execute(
     max_bytes: int = 4 * 1024**2,
     guard: bool = False,
     disable_allocator_cache: bool = False,
+    inkling_draft: Path | None = None,
     cpu_sample: Path | None = None,
     on_stdout_line: Callable[[bytes], None] | None = None,
 ) -> bytes:
@@ -100,6 +101,8 @@ def execute(
             env["METALLAB_CPU_PROFILE"] = str(cpu_sample)
         if disable_allocator_cache:
             env["MLXL3_ALLOCATOR_CACHE_MIB"] = "0"
+        if inkling_draft is not None:
+            env["MLXL3_INKLING_DFLASH2"] = str(inkling_draft)
         read_fd, keepalive = os.pipe()
         try:
             proc = subprocess.Popen(

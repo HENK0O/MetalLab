@@ -407,7 +407,7 @@ test("model discovery shows incompatible local weights before any benchmark", as
       page.getByText(/GGUF requires a different inference engine/),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Find optimizations" }),
+      page.getByRole("button", { name: "Quick benchmark" }),
     ).toBeDisabled();
   } finally {
     await rm(folder, { recursive: true, force: true });

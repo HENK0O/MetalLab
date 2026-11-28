@@ -152,7 +152,7 @@ class Store:
             return item
 
     def artifact(self, db, raw, label, parent):
-        data = encode(raw).encode()
+        data = raw if isinstance(raw, bytes) else encode(raw).encode()
         sha = hashlib.sha256(data).hexdigest()
         destination = self.files / sha
         if not destination.exists():

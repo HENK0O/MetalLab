@@ -1,3 +1,4 @@
+import { ResearchAgentLaunch, ResearchResult } from "./research-agent";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronRight, Cpu, ScanSearch } from "lucide-react";
 import {
@@ -129,108 +130,129 @@ function ModelSearch({
               {search.truncated ? " · Search limit reached" : ""}
             </p>
             {search.items.length ? (
-              <ActionForm
-                button="Find optimizations"
-                pendingLabel="Starting investigation…"
-                disabled={!usable}
-                onRun={async (_, key) => {
-                  if (!model || !usable) return;
-                  const result = await submit<Entry>(
-                    "/investigations",
-                    {
-                      model_path: model.path,
-                      ...(engine ? { engine_id: engine } : {}),
-                    },
-                    key,
-                  );
-                  await refresh();
-                  location.hash = link("Setup", result.id);
-                }}
-              >
-                <fieldset className="model-options">
-                  <legend>Choose a model</legend>
-                  {search.items.map((item) => (
-                    <label className="model-option" key={item.path}>
-                      <input
-                        type="radio"
-                        name="model_path"
-                        value={item.path}
-                        checked={item.path === path}
-                        onChange={() => {
-                          setPath(item.path);
-                          setEngine("");
-                        }}
-                      />
-                      <span className="model-option-copy">
-                        <strong>{item.name}</strong>
-                        <span>
-                          {[
-                            kindLabel(item.kind),
-                            item.architecture,
-                            modelSize(item.size_bytes),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
+              <>
+                <div className="action-form">
+                  <fieldset className="model-options">
+                    <legend>Choose a model</legend>
+                    {search.items.map((item) => (
+                      <label className="model-option" key={item.path}>
+                        <input
+                          type="radio"
+                          name="model_path"
+                          value={item.path}
+                          checked={item.path === path}
+                          onChange={() => {
+                            setPath(item.path);
+                            setEngine("");
+                          }}
+                        />
+                        <span className="model-option-copy">
+                          <strong>{item.name}</strong>
+                          <span>
+                            {[
+                              kindLabel(item.kind),
+                              item.architecture,
+                              modelSize(item.size_bytes),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                          <code>{item.path}</code>
                         </span>
-                        <code>{item.path}</code>
-                      </span>
-                    </label>
-                  ))}
-                </fieldset>
-                {model && (
-                  <div className="model-readiness">
-                    {!model.ready || !model.engine_ready ? (
-                      <p className="note">
-                        {!model.ready ? model.reason : model.engine_reason}
-                      </p>
-                    ) : (
-                      <p className="note">
-                        <Cpu size={15} aria-hidden />
-                        {string(
-                          model.engine_reason,
-                          "A compatible local engine is available.",
-                        )}
-                      </p>
-                    )}
-                    {!model.engine_ready && model.ready && (
-                      <button
-                        type="button"
-                        className="text-action secondary"
-                        onClick={openAdvanced}
-                      >
-                        Open advanced setup
-                      </button>
-                    )}
-                    {engines.length > 0 && (
-                      <details className="plan-options">
-                        <summary>Use a registered engine</summary>
-                        <label>
-                          Registered engine
-                          <select
-                            className="runtime-choice"
-                            name="engine_id"
-                            value={engine}
-                            onChange={(e) => setEngine(e.target.value)}
-                          >
-                            <option value="">Select automatically</option>
-                            {engines.map((e) => (
-                              <option key={e.id} value={e.id}>
-                                {title(e)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </details>
-                    )}
-                  </div>
+                      </label>
+                    ))}
+                  </fieldset>
+                  {model && (
+                    <div className="model-readiness">
+                      {!model.ready || !model.engine_ready ? (
+                        <p className="note">
+                          {!model.ready ? model.reason : model.engine_reason}
+                        </p>
+                      ) : (
+                        <p className="note">
+                          <Cpu size={15} aria-hidden />
+                          {string(
+                            model.engine_reason,
+                            "A compatible local engine is available.",
+                          )}
+                        </p>
+                      )}
+                      {!model.engine_ready && model.ready && (
+                        <button
+                          type="button"
+                          className="text-action secondary"
+                          onClick={openAdvanced}
+                        >
+                          Open advanced setup
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {model?.ready && (
+                  <ResearchAgentLaunch
+                    key={model.path}
+                    workspace={workspace}
+                    modelPath={model.path}
+                    adapter={model.kind}
+                    disabled={inProgress}
+                    refresh={refresh}
+                    onStarted={() => {
+                      setPath("");
+                      setEngine("");
+                    }}
+                  />
                 )}
-                <p className="note">
-                  <ScanSearch size={15} aria-hidden />
-                  {inProgress
-                    ? "An investigation is already in progress."
-                    : "Measure a baseline, inspect existing optimizations, and screen an eligible change locally."}
-                </p>
-              </ActionForm>
+                <ActionForm
+                  secondary
+                  button="Quick benchmark"
+                  pendingLabel="Starting investigation…"
+                  disabled={!usable}
+                  onRun={async (_, key) => {
+                    if (!model || !usable) return;
+                    const result = await submit<Entry>(
+                      "/investigations",
+                      {
+                        model_path: model.path,
+                        ...(engine ? { engine_id: engine } : {}),
+                      },
+                      key,
+                    );
+                    await refresh();
+                    setPath("");
+                    setEngine("");
+                    location.hash = link("Setup", result.id);
+                  }}
+                >
+                  {engines.length > 0 && (
+                    <details className="plan-options">
+                      <summary>Quick benchmark engine</summary>
+                      <label>
+                        Registered benchmark engine
+                        <select
+                          className="runtime-choice"
+                          name="engine_id"
+                          value={engine}
+                          onChange={(e) => setEngine(e.target.value)}
+                        >
+                          <option value="">Select automatically</option>
+                          {engines.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {title(e)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </details>
+                  )}
+                  <p className="note">
+                    <ScanSearch size={15} aria-hidden />
+                    {inProgress
+                      ? "An investigation is already in progress."
+                      : "Measure the controlled baseline and screen an eligible configuration change."}
+                  </p>
+                </ActionForm>
+              </>
             ) : (
               <Empty title="No models found">
                 Enter the folder containing your downloaded model weights and
@@ -450,6 +472,29 @@ function Investigation({
     findings = list(investigation.findings).map(object);
   const progress = investigationProgress(investigation, workspace);
   const run = workspace.runs.find((r) => r.id === investigation.run_id);
+  const research = !!investigation.research;
+  const agentBusy = workspace.investigations.some((i) =>
+    activeStatuses.includes(string(i.status)),
+  );
+  const adapter = string(
+    investigation.adapter,
+    string(
+      workspace.engines.find((e) => e.id === investigation.engine_id)?.kind,
+    ),
+  );
+  const stages: Record<string, string> = {
+    source_review:
+      "Reviewing pinned engine code, optimization history, and local evidence.",
+    public_research:
+      "Retrieving authorized primary sources and checking their relevance.",
+    local_provider: "Requesting hypotheses from the authorized local model.",
+    writing_report:
+      "Writing the optimization report and its evidence references.",
+  };
+  const stage =
+    state === "analyzing" && research
+      ? stages[string(investigation.research_stage)]
+      : null;
   const experiment = workspace.experiments.find(
     (e) => e.id === investigation.experiment_id,
   );
@@ -463,7 +508,7 @@ function Investigation({
           <h3>{title(investigation)}</h3>
           <p className="note">{displayDate(investigation.created_at)}</p>
           <div role="status">
-            <p>{progress.message}</p>
+            <p>{stage ?? progress.message}</p>
             {progress.load && <p>{progress.load}</p>}
           </div>
           {active && (
@@ -502,6 +547,37 @@ function Investigation({
           </div>
         </div>
         {run?.status === "completed" && <BaselineMetrics run={run} />}
+        {research && <ResearchResult item={investigation} baseline={run} />}
+        {!active &&
+          !research &&
+          typeof investigation.model_path === "string" && (
+            <ResearchAgentLaunch
+              key={investigation.id}
+              workspace={workspace}
+              modelPath={investigation.model_path}
+              adapter={adapter}
+              previous={investigation}
+              disabled={agentBusy}
+              refresh={refresh}
+            />
+          )}
+        {!active &&
+          research &&
+          typeof investigation.model_path === "string" && (
+            <details className="disclosure">
+              <summary>Investigate another engine configuration</summary>
+              <ResearchAgentLaunch
+                key={investigation.id}
+                workspace={workspace}
+                modelPath={investigation.model_path}
+                adapter={adapter}
+                previous={investigation}
+                disabled={agentBusy}
+                refresh={refresh}
+              />
+            </details>
+          )}
+
         {findings.map((finding, i) => (
           <article
             className="evidence-row"
@@ -519,6 +595,7 @@ function Investigation({
         {experiment && <ExperimentResult experiment={experiment} />}
         {!active &&
           state === "completed" &&
+          !research &&
           !experiment &&
           !findings.length && (
             <Empty title="No optimization findings recorded">

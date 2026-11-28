@@ -8,12 +8,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .desktop import ProfileSettings, checked_profile, desktop_runtime_profile
 from .identity import HARNESS, check_model, digest, hardware_profile, inspect_model, register_engine, stamp
 from .runner import AdapterError, execute
 
 __all__ = [
     "AdapterError",
     "benchmark",
+    "desktop_runtime_profile",
     "hardware_profile",
     "inspect_model",
     "preset_workload",
@@ -179,7 +181,14 @@ def _memory_counters(report):
     )
 
 
-def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> dict:
+def parse_mlxl3(
+    data: bytes,
+    commit: str,
+    model_path: str,
+    max_tokens: int,
+    settings: ProfileSettings | None = None,
+    tuning_key: str | None = None,
+) -> dict:
     try:
         events = [json.loads(line) for line in data.splitlines() if line.strip()]
         if not all(isinstance(e, dict) for e in events):
@@ -213,11 +222,13 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
             raise AdapterError(
                 "invalid_report", "Unexpected counts, prompt-cache reuse or truncated generation."
             )
+        requested = settings or ProfileSettings.model_validate({})
         if (
             done.get("context_full")
             or s.get("tool_rounds", 0)
-            or s.get("dflash_blocks")
-            or s.get("mtp_blocks")
+            or (s.get("dflash_blocks") and not requested.dflash2)
+            or (s.get("mtp_blocks") and not requested.mtp)
+            or (s.get("dspark_blocks") and settings is not None and not requested.dspark)
         ):
             raise AdapterError(
                 "unexpected_dispatch", "Context truncation or an unexpected dispatch invalidated this run."
@@ -270,11 +281,61 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
             },
             "token_hash": thash,
         }
+        generation_mode: dict = next(
+            (
+                event
+                for event in events
+                if event.get("type") == "generation_mode" and event.get("request_id") == "measurement"
+            ),
+            {},
+        )
+        raw["generation_mode"] = {
+            k: generation_mode[k]
+            for k in (
+                "mtp_requested",
+                "mtp_active",
+                "mtp_depth",
+                "mtp_sampling",
+                "dflash_requested",
+                "dflash_active",
+                "dflash_mode",
+                "dflash_proposals",
+            )
+            if type(generation_mode.get(k)) in {bool, int}
+        }
+        if tuning_key:
+            reported_key = ready.get("mtp_tuning_key" if requested.mtp else "dflash_tuning_key")
+            raw["tuning_identity_matched"] = reported_key == tuning_key
+        raw["load_memory"] = {
+            k: v
+            for k, v in (ready.get("memory") or {}).items()
+            if type(v) is int and k not in {"process_id", "process_start_abstime"}
+        }
+        raw["ready"].update(
+            {
+                k: ready[k]
+                for k in ("dspark_supported", "dspark_default", "memory_saver_supported")
+                if type(ready.get(k)) is bool
+            }
+        )
         flash = ready.get("flash")
         if isinstance(flash, dict) and isinstance(flash.get("target_policy"), dict):
             raw["flash_target_policy"] = {
                 key: v for key, v in flash["target_policy"].items() if isinstance(v, (bool, int))
             }
+        limitations = [
+            "The native bridge supplies an ordered token hash; individual token IDs are unavailable. Older bridge revisions omit the exact reason for early stopping.",
+            "Request allocator peak and load-time memory are recorded separately. TTFT is the engine boundary; end-to-end first text is a separate native counter.",
+        ]
+        for enabled, name, key, evidence in (
+            (requested.mtp, "MTP", "mtp_blocks", generation_mode.get("mtp_active")),
+            (requested.dflash2, "DFlash2", "dflash_blocks", generation_mode.get("dflash_active")),
+            (requested.dspark, "Inkling DFlash2", "dspark_blocks", None),
+        ):
+            if enabled and not s.get(key) and evidence is not True:
+                limitations.append(
+                    f"The request enabled {name}. The engine did not report activity during this sample."
+                )
         return {
             "metrics": metrics,
             "quality": quality,
@@ -353,6 +414,7 @@ def benchmark(
     timeout: float = 120,
     workdir=None,
     _cpu_sample: Path | None = None,
+    runtime_profile: dict | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict:
     deadline = time.monotonic() + timeout
@@ -388,7 +450,8 @@ def benchmark(
         raise AdapterError(
             "invalid_recipe", "Select an approved prefill size supported by the registered adapter."
         )
-    effective = {"prefill_step_size": config.get("prefill_step_size", 2048)} if allowed else {}
+    effective: dict = {"prefill_step_size": config.get("prefill_step_size", 2048)} if allowed else {}
+    result: dict
     if kind == "fixture":
         # Controlled, deterministic responses. Every fixture result carries its provenance.
         value = {128: 0.9, 256: 1.04, 512: 1.12, 1024: 1.06, 2048: 1.0, 4096: 0.98}[
@@ -429,6 +492,8 @@ def benchmark(
         check_model(model)
         runtime = engine["runtime"]
         if kind == "mlxl3":
+            profile = checked_profile(runtime_profile, model) if runtime_profile is not None else None
+            requested = profile.settings if profile else ProfileSettings.model_validate({})
             req = {
                 "type": "generate",
                 "request_id": "measurement",
@@ -439,11 +504,21 @@ def benchmark(
                 "repetition_penalty": 1.0,
                 "reuse_prompt_cache": False,
                 "mcp_enabled": False,
-                "dflash2": False,
-                "mtp": False,
+                **requested.model_dump(exclude_none=True),
             }
-            context = min(model.get("context_limit") or 4096, max(4096, limit + 8))
-            low_memory = engine["runtime_info"].get("allocator_cache_limit_supported", False)
+            draft = profile.draft if profile else None
+            if draft and draft.kind == "mtp":
+                req["mtp_head_path"] = draft.path
+            if draft and draft.kind == "dflash2":
+                req["dflash_draft_path"] = draft.path
+            context = (
+                profile.context_length
+                if profile
+                else min(model.get("context_limit") or 4096, max(4096, limit + 8))
+            )
+            low_memory = not profile and engine["runtime_info"].get(
+                "allocator_cache_limit_supported", False
+            )
             if low_memory:
                 effective["allocator_cache_mib"] = 0
             output = execute(
@@ -463,12 +538,39 @@ def benchmark(
                 guard=True,
                 cpu_sample=_cpu_sample,
                 disable_allocator_cache=low_memory,
+                inkling_draft=Path(draft.path) if draft and draft.kind == "dspark" else None,
                 on_stdout_line=mlxl3_progress(engine["commit"], model["path"], progress)
                 if progress
                 else None,
             )
-            result = parse_mlxl3(output, engine["commit"], model["path"], limit)
-            effective.update({"context_length": context, "mtp": False, "dflash2": False, "mcp": False})
+            result = parse_mlxl3(
+                output,
+                engine["commit"],
+                model["path"],
+                limit,
+                requested,
+                profile.tuning_key if profile else None,
+            )
+            effective.update(
+                context_length=result["raw"]["ready"].get("context_limit") or context,
+                mcp=False,
+                **requested.model_dump(exclude_none=True),
+            )
+            if profile and runtime_profile is not None:
+                result["limitations"].extend(profile.limitations)
+                effective["runtime_profile"] = {
+                    "source": profile.source,
+                    "settings": requested.model_dump(exclude_none=True),
+                    "draft_fingerprint": draft.fingerprint if draft else None,
+                }
+                if profile.tuning_key:
+                    calibrated = result["raw"]["tuning_identity_matched"]
+                    effective["runtime_profile"]["verified_tuning"] = calibrated
+                    if not calibrated:
+                        result["limitations"].append(
+                            "The engine reported a different tuning identity. The saved depth was requested but its calibration is unverified."
+                        )
+                checked_profile(runtime_profile, model)
         elif kind == "mlx-lm":
             info = json.loads(
                 execute(

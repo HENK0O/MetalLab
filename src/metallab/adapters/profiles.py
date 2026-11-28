@@ -153,7 +153,9 @@ def import_profile(path, destination, run_id: str, phase: str = "unknown") -> di
     }
 
 
-def capture_cpu(engine, model, workload, *, destination, run_id, cancelled=None, timeout=120) -> dict:
+def capture_cpu(
+    engine, model, workload, *, destination, run_id, cancelled=None, timeout=120, runtime_profile=None
+) -> dict:
     from . import benchmark
 
     if engine.get("kind") == "fixture" or not Path("/usr/bin/sample").is_file():
@@ -170,6 +172,7 @@ def capture_cpu(engine, model, workload, *, destination, run_id, cancelled=None,
             cancelled=cancelled,
             workdir=scratch,
             _cpu_sample=output,
+            **({"runtime_profile": runtime_profile} if runtime_profile else {}),
         )
         if not output.is_file() or not output.stat().st_size:
             raise AdapterError(

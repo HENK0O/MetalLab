@@ -207,6 +207,64 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
         return submission(req, data, lambda db, body: queue(lab, db, body))
 
+    @app.get(prefix + "/research-profiles")
+    def research_profiles(
+        model_path: str = Query(min_length=1, max_length=4096), engine_id: str | None = None
+    ):
+        from . import adapters, discovery
+
+        found = discovery.inspect_candidate(model_path)
+        if found["kind"] != "mlxl3" or not found["ready"]:
+            return {
+                "desktop": {"available": False, "label": "MLXL3 Desktop", "values": {}, "limitations": []}
+            }
+        from .investigations import registered_engine
+
+        with store.connection() as db:
+            engine = registered_engine(store, db, "mlxl3", engine_id)
+        profile = adapters.desktop_runtime_profile(found["path"], engine, verify_draft=False)
+        return {
+            "desktop": {
+                "available": profile.get("available", False),
+                "label": profile.get("label", "MLXL3 Desktop"),
+                "values": profile.get("settings", {}),
+                "limitations": profile.get("limitations", []),
+            }
+        }
+
+    @app.post(prefix + "/investigations/{rid}/research")
+    def research_from(req: Request, rid: str, data: c.ResearchInput):
+        from .investigations import queue
+
+        def start(db, options):
+            previous = store.get(db, rid, "investigations")
+            return queue(
+                lab,
+                db,
+                {
+                    "model_path": previous["model_path"],
+                    "engine_id": previous.get("engine_id"),
+                    "research": options,
+                },
+            )
+
+        return submission(req, data, start)
+
+    @app.get(prefix + "/investigations/{rid}/report")
+    def research_report(rid: str, format: Literal["markdown", "json"] = "markdown"):
+        with store.connection() as db:
+            item = store.get(db, rid, "investigations")
+            report_id = item.get("research_data_id" if format == "json" else "report_id")
+            if not report_id:
+                raise Problem("report_pending", "The optimization report is not ready yet.", 404)
+            artifact = store.get(db, report_id, "artifacts")
+        suffix, content_type = ("json", "application/json") if format == "json" else ("md", "text/markdown")
+        return Response(
+            store.artifact_bytes(artifact),
+            media_type=content_type,
+            headers={"Content-Disposition": f'attachment; filename="metallab-optimization-{rid}.{suffix}"'},
+        )
+
     @app.post(prefix + "/investigations/{rid}/cancel")
     def cancel_investigation(rid: str):
         from .investigations import cancel

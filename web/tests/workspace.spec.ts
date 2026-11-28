@@ -809,9 +809,9 @@ test("connects the engine before research and retains its selected checkout", as
     .click();
   await models.selectOption(model.path);
   const launcher = page.getByRole("region", { name: "Optimization agent" });
-  await expect(
-    launcher.getByText("Engine defaults", { exact: true }).first(),
-  ).toBeVisible();
+  const profile = launcher.getByRole("combobox", { name: "Baseline profile" });
+  await expect(profile).toHaveValue("desktop");
+  await expect(profile.locator("option:checked")).toHaveText("Engine defaults");
   expect(profileEngine).toBe("connected");
   const executable = launcher.getByText("/local/bin/optimized", {
     exact: true,

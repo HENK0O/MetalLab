@@ -1,0 +1,266 @@
+{
+  "schema": "metallab.report.v1",
+  "report_id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+  "kind": "runs",
+  "fixture": false,
+  "units": {
+    "load_ms": "ms",
+    "ttft_ms": "ms",
+    "total_ms": "ms",
+    "prefill_tps": "tokens/s",
+    "decode_tps": "tokens/s",
+    "peak_memory_bytes": "bytes"
+  },
+  "baseline": {
+    "id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+    "status": "completed",
+    "created_at": "2026-11-28T00:03:58.126+00:00",
+    "metrics": {
+      "load_ms": 1045.3706670000001,
+      "ttft_ms": 11898.206666,
+      "prefill_tps": 4.876454704766716,
+      "decode_tps": 5.150630917108539,
+      "peak_memory_bytes": 6167779824,
+      "total_ms": 14810.503833
+    },
+    "quality": {
+      "generated_tokens": 16,
+      "native_token_hash": "943099654cc38c02",
+      "token_id_digest": null,
+      "stop_reason": "length"
+    },
+    "samples": [
+      {
+        "case": "primary",
+        "side": "baseline",
+        "artifact_sha256": "750a6c1555475a371b578a7fc5abbd0abfb0accdf8980750f46f42a402efdf41",
+        "identity": "fee31c518f159b7649a28ac3d5160ffa72be78eb1e7a795b9cff06637aac9222",
+        "run_id": "8b2be1387d8b4dd3a71aecbb42378317",
+        "metrics": {
+          "load_ms": 1045.3706670000001,
+          "ttft_ms": 11898.206666,
+          "prefill_tps": 4.876454704766716,
+          "decode_tps": 5.150630917108539,
+          "peak_memory_bytes": 6167779824,
+          "total_ms": 14810.503833
+        }
+      }
+    ],
+    "metric_provenance": {
+      "decode_tps": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "derived",
+        "unit": "tokens/s"
+      },
+      "load_ms": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "measured",
+        "unit": "ms"
+      },
+      "peak_memory_bytes": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "measured",
+        "unit": "bytes"
+      },
+      "prefill_tps": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "derived",
+        "unit": "tokens/s"
+      },
+      "total_ms": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "measured",
+        "unit": "ms"
+      },
+      "ttft_ms": {
+        "reason": null,
+        "source": "MLXL3 native bridge v1, single generation round",
+        "status": "measured",
+        "unit": "ms"
+      }
+    },
+    "effective_config": {
+      "max_tokens": 16,
+      "seed": 0
+    }
+  },
+  "engine": {
+    "adapter": "mlxl3",
+    "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+    "tree": "5577730482ce0e53ff044336dbcb9c5fdff6e5d2",
+    "runtime_digest": "a9d5d07796a3c0ffdcf46eae01ced78df0297b7644816cf1cffdedda2331a00b",
+    "dependency_digest": "3207b19e73b22f20c50f2807bbc3d5cc190087ec",
+    "adapter_version": 1
+  },
+  "model": {
+    "kind": "mlxl3",
+    "fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+    "tokenizer_digest": "3b0d63376fde773a27ae396ee77446063ead10bbb7b0b376932410da818226a6",
+    "quantization": {
+      "bits": 2.05,
+      "codebook": "mul1",
+      "head_bits": 4,
+      "quant_method": "exl3"
+    },
+    "architecture": "qwen4_exp",
+    "verified": true
+  },
+  "hardware": {
+    "system": "Darwin",
+    "arch": "arm64",
+    "os_version": "27.3",
+    "os_build": "26C5047e",
+    "chip": "Apple M5",
+    "memory_bytes": 25769803776
+  },
+  "workload": {
+    "max_tokens": 16,
+    "seed": 0,
+    "prompt_sha256": "b39bf4a44d7a6fe59db35e3d3f86e865691e7726c3070ad3c6cd04b41adaeea5",
+    "held_out_sha256": "cc8701c18044631bc5b1a8ccc0e8fef4f0da10a203d9678570af4900bb0da3a3"
+  },
+  "protocol": {
+    "condition": "fresh process and model per trial; OS caches uncontrolled",
+    "clock": "monotonic",
+    "quality": "Exact greedy token IDs, output length and stopping reason",
+    "protocol": "paired-v1"
+  },
+  "experiments": [],
+  "attempts": [
+    {
+      "id": "1b8d168d895b45a1a0cc8ffe7da48240",
+      "attempt_id": "f9bd0c9149134863a8c20bd253f45d02",
+      "target_id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+      "kind": "baseline",
+      "status": "completed",
+      "elapsed_seconds": 17.129463541001314,
+      "started_at": "2026-11-28T00:03:58.318+00:00",
+      "finished_at": "2026-11-28T00:04:15.448+00:00"
+    }
+  ],
+  "raw_references": [
+    {
+      "id": "9c87664e90574975be643ebab153a1ea",
+      "owner_id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+      "name": "primary-baseline.json",
+      "sha256": "750a6c1555475a371b578a7fc5abbd0abfb0accdf8980750f46f42a402efdf41",
+      "size": 3949
+    }
+  ],
+  "source_references": [
+    {
+      "id": "7c8614781f2bd2e9ea41b8e411856df7",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "d6e8b76b0d6d0132c685f4054e46c32af50da83a",
+      "line_start": 1663,
+      "line_end": 1665,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "58050e9f4872a26633ad613241938f83",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "38b1e3ca7bfbd111f665b66464504b9f8cc6d1e7",
+      "line_start": 1667,
+      "line_end": 1669,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "cb5e245de3154436abbca1a60c107637",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "d6e8b76b0d6d0132c685f4054e46c32af50da83a",
+      "line_start": 1666,
+      "line_end": 1668,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "46e7a7220a02acc39e69ef50b67c3877",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "7e6cff8d5217a756761418a30f487c732986f063",
+      "line_start": 321,
+      "line_end": 324,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "921a1aabc9fedc5450ad0ca6dc2063e0",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "453d31f482077b4b3240741338efca0cc7febf05",
+      "line_start": 218,
+      "line_end": 218,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "71a97ea5c318b718dde32fab33ebef37",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "453d31f482077b4b3240741338efca0cc7febf05",
+      "line_start": 398,
+      "line_end": 404,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "6ea2dfa61ace0c335e729fb8decc1e25",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "ed9c3345fb344dfc18800f213686f1fa1e85c190",
+      "line_start": 1232,
+      "line_end": 1235,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    },
+    {
+      "id": "0d73d17431d479e1abcc91291fc60c8a",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "476405897eae2227863240fbb91cc8d5105e9c3a",
+      "line_start": 1,
+      "line_end": 2,
+      "confidence": "Static reference; no run-scoped dispatch observation."
+    }
+  ],
+  "runtime_observations": [
+    {
+      "id": "c8878aafaf7140b48e837ca976f6be4c",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "run_id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+      "workload_id": "3442095c4bc74adebd8995c4b2b68a78",
+      "artifact_sha256": "750a6c1555475a371b578a7fc5abbd0abfb0accdf8980750f46f42a402efdf41",
+      "source_field": "stats.mtp_blocks",
+      "mechanisms": [
+        "mtp"
+      ],
+      "blocks": null,
+      "status": "unknown or unverified",
+      "confidence": "The ready marker describes model support. A matched execution counter is unavailable."
+    },
+    {
+      "id": "e7e62cd8b4c44ef1a98ccf980ec4fcd5",
+      "commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "blob": "05cd596fb6d3feb35c04d9655773cd673b4ebdea",
+      "line_start": 6019,
+      "line_end": 6019,
+      "run_id": "c8fdb9773e4c4b2ab85f8b0fe9116b5d",
+      "workload_id": "3442095c4bc74adebd8995c4b2b68a78",
+      "artifact_sha256": "750a6c1555475a371b578a7fc5abbd0abfb0accdf8980750f46f42a402efdf41",
+      "source_field": "stats.dflash_blocks",
+      "mechanisms": [
+        "dflash"
+      ],
+      "blocks": null,
+      "status": "implemented but inactive",
+      "confidence": "The bridge reported support and an explicit null block counter. The pinned producer maps an absent session to null."
+    }
+  ],
+  "limitations": [
+    "Shareable export omits raw files, prompts, local paths and private source. Recover inputs locally and compare their hashes before replay.",
+    "A phase throughput measurement alone cannot establish GPU utilization or a dispatch bottleneck."
+  ],
+  "replay": [
+    "export METALLAB_WORKSPACE=WORKSPACE",
+    "metallab start",
+    "metallab engine add --adapter ADAPTER --path CHECKOUT --revision COMMIT --executable RUNTIME",
+    "metallab model add --path LOCAL_MODEL",
+    "metallab workload add --name Replay --prompt-file PROMPT_FILE --held-out-file HELD_OUT_FILE --max-tokens MAX_TOKENS --seed SEED",
+    "metallab baseline run --engine ENGINE_ID --model MODEL_ID --workload WORKLOAD_ID"
+  ]
+}

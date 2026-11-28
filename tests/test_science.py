@@ -82,13 +82,20 @@ def test_filters_hooks_not_executed(checkout, tmp_path):
     assert not marker.exists()
 
 
-def test_reject_escape_link_and_lfs(checkout, tmp_path):
+def test_materialize_link_metadata_and_reject_lfs(checkout, tmp_path):
     link = checkout / "escape"
     link.symlink_to("../outside")
     local_git(checkout, "add", "escape")
     local_git(checkout, "commit", "-qm", "Fixture contains an out-of-tree link")
-    with pytest.raises(science.ScienceError, match="symbolic link"):
-        science.snapshot(checkout, "HEAD", tmp_path / "lab")
+    (tmp_path / "outside").write_text("Private input")
+    snap = science.snapshot(checkout, "HEAD", tmp_path / "lab")
+    copy = Path(snap["path"]) / "escape"
+    assert link.is_symlink() and not copy.is_symlink()
+    assert copy.read_text() == "../outside"
+    assert snap["inert_symlinks"] == 2
+    reviewed = science.review_patch(snap, tmp_path / "lab", PATCH, ["core.py"], "inert-links")
+    candidate = Path(reviewed["path"]) / "escape"
+    assert not candidate.is_symlink() and candidate.read_text() == "../outside"
     link.unlink()
     (checkout / "pointer").write_text(
         "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 123\n"

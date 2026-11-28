@@ -180,6 +180,9 @@ def _build_snapshot(source, revision, ident, directory):
     head = _out(source, "rev-parse", "HEAD")
     repo = directory / "repository.git"
     git(directory, "init", "--quiet", "--bare", "--template=", str(repo))
+    # The committed tree retains link blobs. Every materialized worktree treats
+    # their target text as a regular file, including links into developer homes.
+    git(repo, "config", "--local", "core.symlinks", "false")
     # Quoted alternate syntax handles colons and avoids interpreting another
     # path. This environment exists only while reading the source snapshot.
     alt = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False)}
@@ -193,16 +196,6 @@ def _build_snapshot(source, revision, ident, directory):
             raise ScienceError(
                 "This revision uses submodules. Register a checkout with a fully self-contained engine tree."
             )
-        if mode == "120000":
-            target = _out(repo, "cat-file", "blob", oid, env=alt)
-            path = PurePosixPath(target)
-            resolved = Path(os.path.normpath(str(PurePosixPath(name).parent / path)))
-            if (
-                path.is_absolute()
-                or ".." in resolved.parts
-                or any(p.lower() == ".git" for p in resolved.parts)
-            ):
-                raise ScienceError("A tracked symbolic link leaves the committed engine tree.")
         oids.add(oid)
     # Git histories in engine repositories may contain many gigabytes. Copy the
     # exact tree and commit, then retain a bounded history of commit subjects.
@@ -240,14 +233,9 @@ def _build_snapshot(source, revision, ident, directory):
     for mode, _, _, name in entries:
         target = worktree / name
         if mode == "120000":
-            try:
-                resolved = target.resolve()
-            except (OSError, RuntimeError) as exc:
-                raise ScienceError(
-                    "A tracked symbolic link cannot be resolved inside the snapshot."
-                ) from exc
-            if not resolved.is_relative_to(worktree) or ".git" in resolved.relative_to(worktree).parts:
-                raise ScienceError("A symbolic link chain leaves the committed engine tree.")
+            if target.is_symlink() or not target.is_file():
+                raise ScienceError("Git failed to materialize a tracked link as inert text.")
+            target.chmod(0o400)
         elif mode in {"100755", "100644"}:
             target.chmod(0o500 if mode == "100755" else 0o400)
     # Compare the original index and worktree to their actual HEAD without
@@ -315,6 +303,7 @@ def _build_snapshot(source, revision, ident, directory):
         "upstream": upstream,
         "dirty": dirty,
         "shallow_source": shallow,
+        "inert_symlinks": sum(mode == "120000" for mode, _, _, _ in entries),
         "history_depth": len(history),
         "extractor": "git-object-v1",
         "repository_identity": [repo.stat().st_dev, repo.stat().st_ino],

@@ -576,6 +576,22 @@ test("research shows confirmed stage counts and saves a partial report on reques
         why: "The baseline executed 18 speculative blocks.",
         how_to_test: "Re-run the same prompt and compare exact output tokens.",
         observed: ["18 speculative blocks executed."],
+        coverage: {
+          source_files: 14,
+          mechanisms_compared: 2,
+          public_queries: 1,
+          public_sources: 1,
+          public_enabled: true,
+        },
+        references: [
+          { kind: "code", label: "native/src/qwen35.rs:112", url: null },
+          {
+            kind: "public",
+            label: "Versioned inference paper",
+            url: "https://arxiv.org/abs/2302.01318v3",
+            note: "Check hardware comparability.",
+          },
+        ],
       },
     },
   };
@@ -657,6 +673,16 @@ test("research shows confirmed stage counts and saves a partial report on reques
   await expect(
     page.getByText("18 speculative blocks executed.", { exact: true }),
   ).toBeVisible();
+  const coverage = page.getByRole("region", { name: "Research coverage" });
+  await expect(coverage.getByText("14 source files")).toBeVisible();
+  await expect(coverage.getByText("1 public query")).toBeVisible();
+  await coverage
+    .getByText("Sources behind this proposal", { exact: true })
+    .click();
+  await expect(coverage.getByText("native/src/qwen35.rs:112")).toBeVisible();
+  await expect(
+    coverage.getByRole("link", { name: "Versioned inference paper" }),
+  ).toHaveAttribute("href", "https://arxiv.org/abs/2302.01318v3");
   const download = page.getByRole("link", { name: "Download Markdown report" });
   await expect(download).toHaveAttribute("download", /-partial\.md$/);
   const received = page.waitForEvent("download");
@@ -740,6 +766,11 @@ test("matches the engine source automatically before research", async ({
   const source = launcher.getByRole("region", { name: "Engine source" });
   await expect(source.getByText(/MLXL3 source connected/)).toBeVisible();
   await expect(
+    launcher.getByRole("checkbox", {
+      name: "Search public papers and upstream code",
+    }),
+  ).not.toBeChecked();
+  await expect(
     launcher.getByRole("button", { name: "Choose source manually" }),
   ).toBeHidden();
   await expect(
@@ -750,6 +781,7 @@ test("matches the engine source automatically before research", async ({
   expect(launch).toMatchObject({
     model_path: model.path,
     engine_selection: selection,
+    research: { public_research: false },
   });
   expect(launch).not.toHaveProperty("engine_id");
 });

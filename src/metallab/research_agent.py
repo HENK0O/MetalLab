@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .investigations import research_progress
+from .science.research_review import repeatability, review_literature
 from .science.result_summary import summarize_result
 from .store import Problem, digest, now
 
@@ -117,6 +118,30 @@ def markdown(report):
         value = baseline["metrics"].get(key)
         display = f"{value:,.3f} {unit}" if isinstance(value, (int, float)) else "Unavailable"
         headings.append(f"| {key.replace('_', ' ')} | {display} |")
+    if repeated := report.get("repeatability"):
+        unit = UNITS[repeated["metric"]]
+        headings.extend(
+            [
+                "",
+                "### Repeatability across matching baselines",
+                "",
+                _text(repeated["scope"]),
+                "",
+                (
+                    f"{len(repeated['runs'])} measurements for {repeated['metric'].replace('_', ' ')}. "
+                    f"Range {repeated['minimum']:,.3f}–{repeated['maximum']:,.3f} {unit}. "
+                    f"Median {repeated['median']:,.3f} {unit}."
+                ),
+                _text(repeated["interpretation"]),
+                "",
+                "| Baseline ID | Raw measurement | Value |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for entry in repeated["runs"]:
+            headings.append(
+                f"| `{_text(entry['run_id'])}` | `{_text(entry['artifact_sha256'])}` | {entry['value']:,.3f} {unit} |"
+            )
     headings += ["", "### Effective settings", ""]
     for key, value in sorted(baseline["effective_config"].items()):
         headings.append(f"- **{_text(key)}**: {_value(value)}")
@@ -180,6 +205,15 @@ def markdown(report):
                     f"- {_text(operation['operation']).capitalize()} at {_anchor(operation['anchor'])}. "
                     f"{_text(operation['measurement'])}"
                 )
+            if (comparison := trace.get("path_comparison")) and len(comparison.get("paths", [])) > 1:
+                headings.append("- **Compared paths**")
+                for path in comparison["paths"]:
+                    reasons = " · ".join(_text(reason) for reason in path.get("reasons", []))
+                    headings.append(f"  - {_anchor(path['target'])} · {_text(path['relation'])}. {reasons}")
+                headings.append(
+                    f"- **Discriminating capture**: {_text(comparison['discriminating_capture'])}"
+                )
+                headings.append(f"- **Path falsifier**: {_text(comparison['falsifier'])}")
         headings.append("")
     if not inventory:
         headings.extend(["No implementation or activation claims could be grounded in this run.", ""])
@@ -205,7 +239,8 @@ def markdown(report):
             headings.append(f"- **Profiling gate**: {_text(design['execution_gate'])}")
         for comparison in row.get("literature_comparison", []):
             headings.append(
-                f"- **Literature**: {_text(comparison['title'])}. {_text(comparison['applicability'] or '')}"
+                f"- **{_text(comparison.get('role') or 'Literature')}**: {_text(comparison['title'])}. "
+                f"{_text(comparison.get('note') or comparison.get('applicability') or '')}"
             )
         headings.append("")
     if not analysis.get("hypotheses"):
@@ -213,7 +248,12 @@ def markdown(report):
     headings.extend(["## Public sources", "", f"Requests used: {report['public']['calls']}.", ""])
     queries = report["public"].get("queries", [])
     for query in queries:
-        headings.append(f"- Search: {_text(query['publisher'])} · {_text(query['terms'])}")
+        label = f"{_text(query['publisher'])} · {_text(query['terms'])}"
+        if query.get("strategy"):
+            label += f" · {_text(query['strategy'])}"
+        headings.append(f"- Search: {label}")
+        if query.get("purpose"):
+            headings.append(f"  - {_text(query['purpose'])}")
     if queries:
         headings.append("")
     for item in report["public"]["sources"]:
@@ -240,7 +280,7 @@ def execute(lab, item, run, engine, model, workload, check):
     from pathlib import Path
 
     from .adapters.identity import installed_mlxl3_paths
-    from .science.deep_research import analyze_repository, attach_public_sources, suggest_hypotheses
+    from .science.deep_research import analyze_repository, suggest_hypotheses
     from .science.public_research import discover_sources
     from .science.snapshots import ScienceError
 
@@ -268,8 +308,10 @@ def execute(lab, item, run, engine, model, workload, check):
             measurement = json.loads(store.artifact_bytes(record))
         runtime_evidence = store.items(db, "evidence", run_id=run["id"]) if run else []
         history = []
+        recent_runs = []
         if run:
-            for old in store.items(db, "runs", model_id=model["id"], engine_id=engine["id"])[:30]:
+            recent_runs = store.items(db, "runs", model_id=model["id"], engine_id=engine["id"])[:30]
+            for old in recent_runs:
                 history.extend(store.items(db, "experiments", run_id=old["id"])[:10])
         saved = (
             store.get(db, item["research_checkpoint_id"], "research_checkpoints")
@@ -298,7 +340,13 @@ def execute(lab, item, run, engine, model, workload, check):
     }
 
     local: dict[str, Any] = saved.get("analysis") or {}
-    public: dict[str, Any] = saved.get("public") or {"sources": [], "queries": [], "calls": 0, "errors": []}
+    public: dict[str, Any] = saved.get("public") or {
+        "enabled": bool(options.get("public_research")),
+        "sources": [],
+        "queries": [],
+        "calls": 0,
+        "errors": [],
+    }
     provider_used = saved.get("provider_used", False)
 
     def boundary(phase=None, label=None, work=None, *, save=False):
@@ -356,11 +404,24 @@ def execute(lab, item, run, engine, model, workload, check):
             )
         if options.get("public_research"):
             boundary("public_research", "Planning searches for relevant primary sources.")
-            prioritized = [
-                row["mechanism"]
-                for row in (local.get("hypotheses") or local.get("inventory") or [])
-                if row.get("mechanism")
+            candidates = [
+                row
+                for row in local.get("hypotheses", [])
+                if row.get("mechanism") and row.get("status") in {"review only", "proposed"}
             ]
+            prioritized = [row["mechanism"] for row in candidates]
+            if not prioritized:
+                prioritized = [row["mechanism"] for row in local.get("inventory", []) if row.get("anchors")]
+            lead_mechanism = prioritized[0] if prioritized else None
+            operation = next(
+                (
+                    row["research_design"]["operation"]
+                    for row in candidates
+                    if row["mechanism"] == lead_mechanism
+                    and (row.get("research_design") or {}).get("operation")
+                ),
+                None,
+            )
             public = discover_sources(
                 prioritized,
                 enabled=True,
@@ -368,12 +429,15 @@ def execute(lab, item, run, engine, model, workload, check):
                 adapter=engine["kind"],
                 depth="deep",
                 checkpoint=found_public,
+                objective=options["objective"],
+                before_request=boundary,
+                operation=operation,
             )
         if options.get("provider_endpoint"):
             boundary("local_provider", "Asking the local model to propose evidence-linked experiments.")
             try:
                 suggestions = suggest_hypotheses(
-                    attach_public_sources(local, public["sources"]),
+                    review_literature(local, public["sources"], options["objective"]),
                     endpoint=options["provider_endpoint"],
                     model=options["provider_model"],
                     enabled=True,
@@ -397,7 +461,7 @@ def execute(lab, item, run, engine, model, workload, check):
         if not current.get("finish_requested_at") or current["status"] == "cancelled":
             raise
         limits.append(f"The interrupted work could not finish its current step: {exc}")
-    local = attach_public_sources(local, public["sources"])
+    local = review_literature(local, public["sources"], options["objective"])
     limits.extend(local.get("limitations") or [])
     for failure in public.get("errors", []):
         if isinstance(failure, dict):
@@ -451,6 +515,7 @@ def execute(lab, item, run, engine, model, workload, check):
             "artifacts": [s["artifact_sha256"] for s in samples if s.get("artifact_sha256")],
         },
         "analysis": local,
+        "repeatability": repeatability(run, recent_runs, options["objective"]),
         "public": public,
         "provider_used": provider_used,
         "limitations": list(dict.fromkeys(limits)),

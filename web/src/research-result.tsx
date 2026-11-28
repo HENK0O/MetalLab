@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Download } from "lucide-react";
 import { Details, Properties } from "./components";
+import { ResearchCoverage } from "./research-coverage";
 import {
   apiRoot,
   link,
@@ -127,6 +128,12 @@ export function ResearchResult({
           )}
         </div>
       )}
+      {hasReport && (
+        <ResearchCoverage
+          result={result}
+          fallbackSources={number(summary.source_count)}
+        />
+      )}
       {["failed", "cancelled", "interrupted"].includes(baselineStatus) && (
         <p className="optimization-baseline-note note">
           Baseline {baselineStatus}.{" "}
@@ -142,7 +149,6 @@ export function ResearchResult({
             commit: summary.commit,
             profile: summary.profile,
             optimization_records: number(summary.inventory_count),
-            public_sources: number(summary.source_count),
             hypotheses: number(summary.hypothesis_count),
             ...(partial &&
               typeof progress.label === "string" && {

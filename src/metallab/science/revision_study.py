@@ -364,3 +364,138 @@ def locate_implementations(texts, pattern, make_anchor, score):
             break
     candidates.sort(key=lambda x: x[:3])
     return [make_anchor(doc, n, "implementation") for _, _, n, doc in candidates[:4]], count
+
+
+def _trace_anchors(trace):
+    anchors = [*trace["callers"], *trace["tests"], *(op["anchor"] for op in trace["operations"])]
+    if trace.get("definition"):
+        anchors.append(trace["definition"])
+    for edge in trace["callees"]:
+        anchors.extend([edge["call"], edge["definition"]])
+    return anchors
+
+
+def compare_paths(texts, implementations, make_anchor, score, named_history, topic_pattern):
+    """Compare a source lead with a second compatible implementation and an outgoing call."""
+
+    def callable_site(a):
+        doc = texts.get(a["path"])
+        if not doc:
+            return True
+        index = bisect.bisect_right(doc.starts, a["line_start"]) - 1
+        if index < 0:
+            return False
+        start = doc.starts[index]
+        return doc.owner(a["line_start"]) == a["symbol"] and not re.search(
+            r"\b(?:struct|enum|trait|mod|class)\s+" + re.escape(a["symbol"]) + r"\b", doc.lines[start - 1]
+        )
+
+    implementations = [a for a in implementations if callable_site(a)] or implementations[:1]
+    first = implementations[0]
+    seeds = [(first, "initial source match", None)]
+    seen = {(first["path"], first["symbol"])}
+    choices = sorted(implementations[1:], key=lambda a: -score(a["path"], a["symbol"], a["excerpt"]))
+    for alternative in choices:
+        key = (alternative["path"], alternative["symbol"])
+        if key not in seen:
+            seen.add(key)
+            seeds.append((alternative, "alternative source match", None))
+            break
+    initial = cross_reference(texts, first, make_anchor, score)
+    callees = sorted(
+        initial["callees"],
+        key=lambda edge: (
+            -int(bool(topic_pattern.search(edge["definition"]["symbol"] or ""))),
+            -int(edge["definition"]["path"] == first["path"]),
+            abs((edge["call"]["line_start"] or 0) - first["line_start"]),
+        ),
+    )
+    for edge in callees:
+        anchor = edge["definition"]
+        symbol = anchor.get("symbol") or ""
+        key = (anchor["path"], symbol)
+        # Frequent accessors and shared method names cannot identify a concrete
+        # dispatch from lexical evidence alone. Avoid promoting their bodies.
+        if key not in seen and len(symbol) >= 6 and ("_" in symbol or topic_pattern.search(symbol)):
+            seeds.append((anchor, "possible called function", edge["call"]["id"]))
+            seen.add(key)
+            break
+    if len(seeds) < 3:
+        for alternative in choices:
+            key = (alternative["path"], alternative["symbol"])
+            if key not in seen:
+                seeds.append((alternative, "alternative source match", None))
+                break
+
+    traces = []
+    anchors = []
+    for i, (seed, relation, via) in enumerate(seeds):
+        trace = cross_reference(texts, seed, make_anchor, score) if i else initial
+        negatives = named_history(seed)
+        anchors.extend([seed, *_trace_anchors(trace), *negatives])
+        evidence = [
+            (3, "The function body resolves at the pinned revision.", bool(trace.get("definition"))),
+            (2, "The inspected body contains a measurable operation.", bool(trace["operations"])),
+            (2, "The revision contains an incoming source call.", bool(trace["callers"])),
+            (1, "A test directly references this symbol.", bool(trace["tests"])),
+            (
+                2,
+                "The function name matches the investigated mechanism.",
+                bool(topic_pattern.search(seed["symbol"] or "")),
+            ),
+            (
+                -2,
+                "A recorded negative result names this site. Compare its inputs before repeating the change.",
+                bool(negatives),
+            ),
+        ]
+        if relation == "possible called function":
+            evidence.append(
+                (
+                    -2,
+                    "The call target is a lexical match. Confirm the resolved implementation at runtime.",
+                    True,
+                )
+            )
+        points = sum(weight for weight, _, present in evidence if present)
+        path = {
+            "target": seed,
+            "relation": relation,
+            "definition_id": (trace.get("definition") or {}).get("id"),
+            "via_call_id": via,
+            "caller_ids": [a["id"] for a in trace["callers"]],
+            "test_ids": [a["id"] for a in trace["tests"]],
+            "operation_ids": [op["anchor"]["id"] for op in trace["operations"]],
+            "site_counterevidence_ids": [a["id"] for a in negatives],
+            "score": points,
+            "reasons": [reason for _, reason, present in evidence if present],
+        }
+        traces.append((seed, trace, path))
+    traces.sort(key=lambda row: -row[2]["score"])
+    return traces, anchors
+
+
+def path_comparison(selected, traces):
+    target = selected[0]
+    paths = [path for _, _, path in traces]
+
+    def label(a):
+        return f"{a['symbol']} ({a['path']}:{a['line_start']})"
+
+    rivals = [label(a) for a, _, _ in traces if a["id"] != target["id"]]
+    if rivals:
+        capture = (
+            f"On the same request record invocation counts and exclusive CPU or GPU time for {label(target)} and "
+            + ", ".join(rivals)
+            + ". Group by token phase and input shape. Charge nested work once."
+        )
+        falsifier = "If the selected site never executes, discard this target for the workload. If another site accounts for the timed work, profile that site before editing the selected one."
+    else:
+        capture = f"Record invocation count and exclusive time for {label(target)} on the measured workload, grouped by input shape."
+        falsifier = "Zero invocations or negligible exclusive time rules out this site as a throughput target for the selected workload."
+    return {
+        "selected_target_id": target["id"],
+        "paths": paths,
+        "discriminating_capture": capture,
+        "falsifier": falsifier,
+    }

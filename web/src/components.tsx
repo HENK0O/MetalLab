@@ -413,7 +413,13 @@ export function ExportPanel({ id }: { id: string }) {
     </>
   );
 }
-export function Reference({ value }: { value: unknown }) {
+export function Reference({
+  value,
+  label,
+}: {
+  value: unknown;
+  label?: string;
+}) {
   const ref = object(value),
     url = string(ref.url ?? ref.pinned_url ?? value);
   let href = "";
@@ -425,8 +431,10 @@ export function Reference({ value }: { value: unknown }) {
   }
   return href ? (
     <a href={href} target="_blank" rel="noopener noreferrer">
-      Source reference <ArrowUpRight size={12} />
+      {label ?? "Source reference"} <ArrowUpRight size={12} aria-hidden />
     </a>
+  ) : label ? (
+    <span>{label}</span>
   ) : null;
 }
 export function displayDate(s: unknown) {

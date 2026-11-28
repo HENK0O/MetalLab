@@ -8,6 +8,8 @@ Search covers UTF-8 Rust, Python, C-family and Metal code, supported build metad
 
 Results carry the commit, Git blob ID, relative path, symbol, line span, evidence kind and a confidence explanation. Recognized public upstreams receive pinned URLs. Private excerpts stay local. Static guards, macro definitions and embedded shaders establish places to investigate. An active-path finding needs an independent run-scoped observation. A journal can support a historical negative finding while a newer implementation remains eligible for a different workload. Review a passage in its original context before generalizing. A search without matches leaves coverage uncertain.
 
+Deep reports compare up to three pinned definitions for each mechanism. The report explains which callers, tests and operations motivated the ranking, and proposes measurements that can distinguish the paths. Use a matched runtime trace to establish where the measured work ran. Apple documents dependency inspection and Metal system tracing in its [Metal developer tools guide](https://developer.apple.com/metal/tools/).
+
 ## A reproducible MLXL3 query
 
 The source inspection used MLXL3 commit `ede7f3b8d8cbdc995726d48ffff50b276338c039` with Git 2.54.0 on arm64 macOS. Extractor `symbols-v2` indexed 134 of 1,898 tracked files, representing 3,017,980 source bytes and 120 history subjects. The other 1,764 files fell outside its configured paths, types, encoding or size limits. The 4 MiB per-file cap includes the optimization journal at this revision. The aggregate indexed input cap is 64 MiB.

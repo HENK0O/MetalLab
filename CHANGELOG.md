@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compare competing implementation paths, reuse comparable baselines to show measurement variation, and adapt public searches to evidence gaps. Show research coverage and the sources behind the lead proposal.
 - Match the local engine checkout automatically by runtime revision, with manual selection in Configuration.
 - Select saved MLXL3 Desktop settings automatically and show the engine source connection without exposing the underlying checkout name in the main form.
 - Configure the model, runtime, profile and repository together, follow the current investigation stage, and see the leading proposed experiment next to measured observations.

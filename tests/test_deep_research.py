@@ -23,7 +23,7 @@ def analyzed(tmp_path):
         "native/src/tests_qmv.rs": "fn qmv_controls() {\n    qmv_decode(&[]);\n}\n",
         "docs/measurements/before/native/linear.rs": "fn archived_qmv() { qmv_old(); }\n",
         "native/src/array.rs": "#[cfg(test)]\nmod tests {\n    fn allocator_preserves_live_objects() { clear_cache(); }\n}\n",
-        "opti.md": "# Prior trials\nQMV tile 16 was rejected after a decode regression on a different model.\nQMV variant 32 was validated on another chip.\n",
+        "opti.md": "# Prior trials\nQMV tile 16 was rejected after a decode regression on a different model.\nQMV variant 32 was validated on another chip.\nThe qmv_decode route was validated; an unrelated experiment was slower.\nThe qmv_decode_new route was rejected.\nIf qmv_decode is slower, stop the trial.\nThe qmv_tile route was slower on the earlier chip.\n",
     }
     for name, body in files.items():
         path = repo / name
@@ -403,3 +403,96 @@ def test_deep_request_budget_deduplication_and_checkpoints(monkeypatch):
     with pytest.raises(RuntimeError, match="Finish now"):
         discover_sources(["attention"], enabled=True, max_calls=4, depth="deep", checkpoint=stop)
     assert len(calls) == 9
+
+
+def test_deep_compares_identifiable_sites_with_falsifiers_and_localized_counterevidence(analyzed):
+    db, snap, scope, sample = analyzed
+    result = analyze_repository(db, snap, scope=scope, measurement=sample, depth="deep")
+    region = next(r for r in result["inventory"] if r["mechanism"] == "quantized_matmul")
+    anchors = {a["id"]: a for a in region["anchors"]}
+    comparison = region["trace"]["path_comparison"]
+    assert 2 <= len(comparison["paths"]) <= 3
+    qmv = next(p for p in comparison["paths"] if p["target"]["symbol"] == "qmv_decode")
+    tile = next(p for p in comparison["paths"] if p["target"]["symbol"] == "qmv_tile")
+    assert qmv["target"]["id"] == comparison["selected_target_id"]
+    assert qmv["site_counterevidence_ids"] == []
+    assert all(
+        "qmv_tile route was slower" in anchors[k]["excerpt"] for k in tile["site_counterevidence_ids"]
+    )
+    assert len(tile["site_counterevidence_ids"]) == 1
+    assert (
+        "exclusive" in comparison["discriminating_capture"]
+        and "qmv_tile" in comparison["discriminating_capture"]
+    )
+    assert "never executes" in comparison["falsifier"]
+    for path in comparison["paths"]:
+        assert path["target"]["id"] in anchors and path["definition_id"] in anchors
+        assert all(k in anchors for k in path["caller_ids"] + path["operation_ids"] + path["test_ids"])
+        if path["via_call_id"]:
+            assert path["via_call_id"] in anchors
+    generic = next(
+        h
+        for h in result["hypotheses"]
+        if h["mechanism"] == "quantized_matmul" and h["title"].endswith("investigation")
+    )
+    assert generic["research_design"]["path_comparison"] == comparison
+    assert (
+        generic["research_design"]["counterevidence_ids"]
+        and not generic["research_design"]["site_counterevidence_ids"]
+    )
+
+
+def test_trace_can_promote_a_better_supported_path_and_preserves_call_edge():
+    import re
+
+    from metallab.science import revision_study as study
+
+    def source(name, text):
+        return study._read_source(name, "a" * 40, text.encode())
+
+    docs = {
+        "src/route.rs": source(
+            "src/route.rs",
+            "fn decode_route() {\n    quant_projection();\n}\nfn fast_route() {\n    output.eval();\n}\nfn quant_projection() {\n    tensor.eval();\n}\nfn schedule() {\n    fast_route();\n}\n",
+        ),
+        "tests/check.rs": source("tests/check.rs", "fn controls() {\n    fast_route();\n}\n"),
+    }
+
+    def anchor(doc, line, role):
+        return {
+            "id": f"{doc.path}:{line}:{role}",
+            "path": doc.path,
+            "blob": doc.blob,
+            "kind": role,
+            "line_start": line,
+            "symbol": doc.owner(line),
+            "excerpt": doc.lines[line - 1],
+        }
+
+    starts = [anchor(docs["src/route.rs"], line, "implementation") for line in (2, 5)]
+    traces, references = study.compare_paths(
+        docs, starts, anchor, lambda *args: 1, lambda _: [], re.compile("quant")
+    )
+    first, primary, _ = traces[0]
+    assert first["symbol"] == "fast_route" and primary["callers"] and primary["tests"]
+    edge = next(p for _, _, p in traces if p["relation"] == "possible called function")
+    assert edge["target"]["symbol"] == "quant_projection" and edge["via_call_id"] in {
+        a["id"] for a in references
+    }
+    assert {a["symbol"] for a, _, _ in traces} == {"fast_route", "decode_route", "quant_projection"}
+
+
+def test_native_family_and_tooling_paths_do_not_become_hot_inference_sites():
+    from metallab.science.deep_research import REGIONS, _source_score
+
+    region = next(r for r in REGIONS if r.key == "allocator")
+    scope = {"architecture": "qwen3_5_moe", "adapter": "mlxl3"}
+    for path in (
+        "native/src/qwen4.rs",
+        "tools/check-flash.rs",
+        "native/src/bin/bench.rs",
+        "summarize_flash_profile.py",
+    ):
+        assert _source_score(path, "clear_cache", "clear_cache();", scope, region) < 0
+    for path in ("native/src/qwen35.rs", "native/src/sampling.rs"):
+        assert _source_score(path, "clear_cache", "clear_cache();", scope, region) >= 0

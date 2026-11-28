@@ -19,6 +19,8 @@ uv run metallab serve --open
 
 Open **Setup** and choose a checkpoint under **Model configuration**. Use **Find local models** to discover one. MetalLab looks for a local checkout matching the runtime's Git revision. Once **Engine source** is connected, select **Find optimizations**. MetalLab uses saved MLXL3 Desktop settings when available. The progress view offers **Stop and save report**, and the result explains the first experiment to try.
 
+Research compares concrete implementation paths, tests and historical outcomes against the measured workload. Enable **Search public papers and upstream code** for a bounded search that adapts to the evidence found. The report identifies which references apply to the selected operation and what to measure next.
+
 Select **Load fixture workspace** in a separate workspace to try a synthetic baseline. After installation, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
 
 ```sh

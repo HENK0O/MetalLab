@@ -106,3 +106,60 @@
     padding: 16px;
   }
 }
+
+.research-coverage {
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--line);
+}
+.research-coverage h3 {
+  font-size: 0.87rem;
+  margin: 0 0 6px;
+}
+.coverage-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 13px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.proposal-sources {
+  border: 0;
+  margin-top: 8px;
+}
+.proposal-sources summary {
+  padding: 4px 0;
+}
+.proposal-sources ul {
+  list-style: none;
+  margin: 5px 0 0;
+  padding: 0;
+}
+.proposal-sources li {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+.reference-kind,
+.proposal-sources p {
+  color: var(--muted);
+}
+.proposal-sources p {
+  line-height: 1.45;
+  margin: 3px 0 0;
+}
+@media (max-width: 520px) {
+  .research-coverage {
+    padding: 14px 16px;
+  }
+  .proposal-sources li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+}

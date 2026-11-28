@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -259,6 +260,12 @@ def _rust_test_ranges(repo, blob):
 
 def _source_score(path, symbol, line, scope, region):
     lower = path.lower()
+    if set(PurePosixPath(lower).parts) & {"examples", "tools", "scripts", "fixtures", "windows"}:
+        return -100
+    if scope.get("adapter") == "mlxl3" and (
+        lower.endswith(".py") or "_kernel_lab" in lower or lower.startswith("native/src/bin/")
+    ):
+        return -100
     if scope.get("adapter") == "mlxl3" and (
         lower.startswith(("native/src/gpu/", "apps/")) or "/windows/" in lower
     ):
@@ -282,8 +289,18 @@ def _source_score(path, symbol, line, scope, region):
     ):
         return -100
     family = scope.get("architecture", "").lower()
-    known = ("qwen", "gemma", "llama", "lfm", "inkling", "mistral", "deepseek", "ling")
-    if any(x in family for x in known) and any(x in lower and x not in family for x in known):
+    # Native Qwen3.5 also serves Qwen3.6. A qwen4-only module is a
+    # different dispatch even when both share the broader Qwen family.
+    qwen_generation = re.search(r"qwen[_.-]?([0-9])", family)
+    source_generation = re.search(r"(?:^|/)qwen[_.-]?([0-9])", lower)
+    if qwen_generation and source_generation and qwen_generation[1] != source_generation[1]:
+        return -100
+    known = ("qwen", "gemma", "llama", "lfm", "inkling", "mistral", "deepseek")
+    other_family = any(x in lower and x not in family for x in known)
+    ling_module = re.search(r"(?:^|[/_.-])ling(?:[0-9/_.-]|$)", lower)
+    if (any(x in family for x in known) or "ling" in family) and (
+        other_family or (ling_module and "ling" not in family)
+    ):
         return -100
     if scope.get("mtp_active") and any(
         x in lower or x in symbol.lower() for x in ("dflash", "inkling", "dspark")
@@ -405,6 +422,8 @@ def _journal_regions(repo, commit, blob):
         raise ScienceError("Optimization journal blob changed during analysis.")
     section = ""
     hits: dict[str, dict] = {r.key: {} for r in REGIONS}
+    early: list[tuple[int, str, str]] = []
+    recent: deque[tuple[int, str, str]] = deque(maxlen=1200)
     for line_n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
         line = line[:1800]
         if line.startswith("#"):
@@ -412,13 +431,21 @@ def _journal_regions(repo, commit, blob):
         if not (NEG.search(line) or POS.search(line) or UNCERTAIN.search(line)):
             continue
         outcome = _outcome(line)
+        if outcome == "historical negative" and re.search(
+            r"rejected|reverted|regressed|slower|no gain|no improvement|rejet[ée]|régress|plus lent|aucun gain",
+            line,
+            re.IGNORECASE,
+        ):
+            record = (line_n, section, line)
+            if len(early) < 1200:
+                early.append(record)
+            else:
+                recent.append(record)
         for key, pattern in PATTERNS.items():
             if outcome in hits[key] or not pattern.search(line):
                 continue
             hits[key][outcome] = (line_n, section, line)
-        if all(len(item) == 3 for item in hits.values()):
-            break
-    return hits
+    return hits, early + list(recent)
 
 
 def _journal(snapshot):
@@ -429,7 +456,7 @@ def _journal(snapshot):
     size = int(row[3])
     if size > 16 * 1024**2:
         return {}, {"journal": "size limit", "journal_bytes": size}
-    source = _journal_regions(repo, snapshot["commit"], row[2])
+    source, _ = _journal_regions(repo, snapshot["commit"], row[2])
     hits = {}
     for key, entries in source.items():
         hits[key] = [
@@ -447,6 +474,77 @@ def _journal(snapshot):
             for role, (i, section, line) in entries.items()
         ]
     return hits, {"journal": "scanned", "journal_bytes": size, "journal_blob": row[2]}
+
+
+REPORTED_NEGATIVE = re.compile(
+    r"\b(?:rejected|reverted|regressed|slower|no gain|no improvement|rejet[ée]e?|régressé|plus lent|aucun gain)\b",
+    re.IGNORECASE,
+)
+CLAUSES = re.compile(
+    r"[;|]|(?<=[.!?])\s+|\s+—\s+|\b(?:whereas|but|while|mais|tandis que|alors que)\b", re.IGNORECASE
+)
+CONDITIONAL_NEGATIVE = re.compile(
+    r"\b(?:if|might|could|would|should|risk|risque|si|pourrait|hypothesis|hypothèse|not (?:slower|rejected|reverted)|no regression)\b",
+    re.IGNORECASE,
+)
+
+
+def _negative_clause(body, matcher):
+    if not matcher.search(body):
+        return None
+    for clause in CLAUSES.split(body):
+        site = matcher.search(clause)
+        if not site or CONDITIONAL_NEGATIVE.search(clause):
+            continue
+        for outcome in REPORTED_NEGATIVE.finditer(clause):
+            first, last = min(site.start(), outcome.start()), max(site.end(), outcome.end())
+            if last - first <= 200:
+                return clause[max(0, last - 245) : first + 245].strip()[:260]
+    return None
+
+
+def _site_history(snapshot, journal_blob, target, entry):
+    """Match named source sites to historical negative mentions, without assuming scope equivalence."""
+    symbol = target.get("symbol") or ""
+    exact: list[dict] = []
+    if not symbol or not target.get("path"):
+        return exact
+    # Single common methods such as forward or eval occur in many classes.
+    # Require an exact path or a distinctive identifier before linking a site.
+    names = [re.escape(target["path"]) + r"(?::|#L)" + str(target["line_start"]) + r"(?![0-9])"]
+    if len(symbol) >= 6 and ("_" in symbol or any(c.isupper() for c in symbol)):
+        names.append(r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])")
+    matcher = re.compile("|".join(names), re.IGNORECASE)
+    for item in entry["anchors"]:
+        if item["kind"] == "historical negative" and _negative_clause(item["excerpt"], matcher):
+            exact.append(item)
+    if not journal_blob:
+        return exact[:3]
+    _, catalog = _journal_regions(snapshot["repository"], snapshot["commit"], journal_blob)
+    seen = {(a["path"], a["line_start"]) for a in exact}
+    for line, section, body in reversed(catalog):
+        if len(exact) >= 3:
+            break
+        text = _negative_clause(body, matcher)
+        if text and ("opti.md", line) not in seen:
+            # Preserve the matched name in the compact excerpt even for long journal entries.
+            exact.append(
+                _anchor(
+                    fingerprint(
+                        [snapshot["commit"], journal_blob, line, "named historical clause", symbol, text]
+                    )[:32],
+                    snapshot,
+                    snapshot["commit"],
+                    journal_blob,
+                    "opti.md",
+                    section,
+                    line,
+                    text,
+                    "historical negative",
+                )
+            )
+            seen.add(("opti.md", line))
+    return exact[:3]
 
 
 def _runtime(scope, sample, records):
@@ -559,8 +657,9 @@ def _runtime(scope, sample, records):
     return observations
 
 
-def _candidate(region, entry, scope, diagnosis, priors, public):
-    target = next((a for a in entry["anchors"] if a["kind"] == "implementation"), None)
+def _candidate(region, entry, scope, diagnosis, priors, public, *, target=None):
+    traced_target = target is not None
+    target = target or next((a for a in entry["anchors"] if a["kind"] == "implementation"), None)
     if not target or not scope.get("run_id") or not diagnosis["metrics"]:
         return None
     change = region.change
@@ -591,7 +690,23 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
             change,
         ]
     )
-    duplicate = next((p for p in priors if p.get("signature") == sig), None)
+    legacy_sig = sig
+    if traced_target:
+        sig = fingerprint([sig, target["path"], target.get("symbol") or target["line_start"]])
+    duplicate = next(
+        (
+            p
+            for p in priors
+            if p.get("signature") == sig
+            or (
+                traced_target
+                and p.get("signature") == legacy_sig
+                and ((p.get("target") or {}).get("path"), (p.get("target") or {}).get("symbol"))
+                == (target["path"], target.get("symbol"))
+            )
+        ),
+        None,
+    )
     active = entry["activation"]
     status = "review only"
     rationale = f"Inspect the anchored operation in {target['symbol'] or target['path']} during the {region.phase} phase."
@@ -869,6 +984,14 @@ def analyze_repository(
     if depth == "deep":
         candidates = {h["mechanism"]: h for h in hypotheses}
         alternatives: list[dict] = []
+        path_coverage = {
+            "mechanisms_with_competing_paths": 0,
+            "paths_inspected": 0,
+            "called_definitions_followed": 0,
+            "site_specific_negative_links": 0,
+            "paths_per_mechanism_limit": 3,
+        }
+        coverage["path_comparisons"] = path_coverage
         for region, entry in zip(REGIONS, inventory, strict=True):
 
             def score(path, symbol, line, current=region):
@@ -895,40 +1018,57 @@ def analyze_repository(
             entry["anchors"].extend(
                 a for a in extra_anchors if (a["path"], a["line_start"]) not in locations
             )
-            target = next((a for a in entry["anchors"] if a["kind"] == "implementation"), None)
-            if target:
+            implementations = [a for a in entry["anchors"] if a["kind"] == "implementation"]
+            if implementations:
                 if entry["implementation"] == "unverified":
                     entry["implementation"] = "source located"
                     if entry["status"] == "evidence gap":
                         entry["status"] = "source located"
-                study = revision_study.cross_reference(texts, target, make_anchor, score)
-                study["candidate_source_matches"] = matches
-                study["historical_counterevidence"] = [
-                    a["id"] for a in entry["anchors"] if a["kind"] == "historical negative"
-                ]
-                study["runtime_evidence_ids"] = [o["id"] for o in entry["observations"]]
-                entry["trace"] = study
-                anchors = [*study["callers"], *study["tests"], *(o["anchor"] for o in study["operations"])]
-                if study.get("definition"):
-                    anchors.append(study["definition"])
-                for edge in study["callees"]:
-                    anchors.extend([edge["call"], edge["definition"]])
+
+                def named_history(target, current_entry=entry):
+                    return _site_history(snapshot, coverage.get("journal_blob"), target, current_entry)
+
+                traced, added = revision_study.compare_paths(
+                    texts, implementations, make_anchor, score, named_history, PATTERNS[region.key]
+                )
+                path_coverage["mechanisms_with_competing_paths"] += int(len(traced) > 1)
+                path_coverage["paths_inspected"] += len(traced)
+                path_coverage["called_definitions_followed"] += sum(
+                    bool(path["via_call_id"]) for _, _, path in traced
+                )
+                path_coverage["site_specific_negative_links"] += sum(
+                    len(path["site_counterevidence_ids"]) for _, _, path in traced
+                )
                 existing = {a["id"] for a in entry["anchors"]}
-                for anchor in anchors:
+                for anchor in added:
                     if anchor["id"] not in existing:
                         entry["anchors"].append(anchor)
                         existing.add(anchor["id"])
-                hypothesis = candidates.get(region.key)
-                if hypothesis is None:
-                    hypothesis = _candidate(region, entry, scope, diagnosis, priors, public)
+                negatives = [a["id"] for a in entry["anchors"] if a["kind"] == "historical negative"]
+                runtime_ids = [o["id"] for o in entry["observations"]]
+                primary = traced[0]
+                for target, study, path in traced:
+                    study.update(
+                        candidate_source_matches=matches,
+                        historical_counterevidence=negatives,
+                        site_counterevidence_ids=path["site_counterevidence_ids"],
+                        runtime_evidence_ids=runtime_ids,
+                        path_comparison=revision_study.path_comparison((target, study, path), traced),
+                    )
+                    hypothesis = _candidate(region, entry, scope, diagnosis, priors, public, target=target)
                     if hypothesis:
-                        hypotheses.append(hypothesis)
-                if hypothesis:
-                    _apply_trace(hypothesis, entry, study)
-                    alternative = _site_experiment(hypothesis, entry, study, priors)
-                    if alternative:
-                        alternatives.append(alternative)
-                detail = f"{entry['name']}: {len(study['callers'])} incoming call sites, {len(study['tests'])} test references and {len(study['operations'])} concrete operation classes."
+                        _apply_trace(hypothesis, entry, study, path)
+                        if target["id"] == primary[0]["id"]:
+                            previous_candidate = candidates.get(region.key)
+                            if previous_candidate:
+                                hypotheses[hypotheses.index(previous_candidate)] = hypothesis
+                            else:
+                                hypotheses.append(hypothesis)
+                        alternative = _site_experiment(hypothesis, entry, study, priors)
+                        if alternative:
+                            alternatives.append(alternative)
+                entry["trace"] = primary[1]
+                detail = f"{entry['name']}: compared {len(traced)} source paths against lexical calls, direct tests and named historical results."
             else:
                 entry["trace"] = {
                     "target_id": None,
@@ -950,29 +1090,37 @@ def analyze_repository(
     return report
 
 
-def _apply_trace(hypothesis, entry, study):
+def _apply_trace(hypothesis, entry, study, path):
+    target = hypothesis["target"]
+    comparison = study["path_comparison"]
+    design = {
+        "caller_ids": path["caller_ids"],
+        "test_ids": path["test_ids"],
+        "counterevidence_ids": study["historical_counterevidence"],
+        "site_counterevidence_ids": study["site_counterevidence_ids"],
+        "path_comparison": comparison,
+        "execution_gate": f"Attribute the selected run to {target['path']}:{target['line_start']} and measure the operation before changing it.",
+    }
     hypothesis["evidence_ids"] = list(
         dict.fromkeys([*hypothesis["evidence_ids"], *(a["id"] for a in entry["anchors"])])
     )
-    site = next(iter(study["operations"]), None)
-    if not site:
-        return
-    anchor = site["anchor"]
-    target = hypothesis["target"]
-    experiment = {
-        "site_id": anchor["id"],
-        "operation": site["operation"],
-        "capture": site["measurement"],
-        "caller_ids": [c["id"] for c in study["callers"]],
-        "test_ids": [c["id"] for c in study["tests"]],
-        "counterevidence_ids": study["historical_counterevidence"],
-        "execution_gate": f"Attribute the selected run to {target['path']}:{target['line_start']} and measure the operation before changing it.",
-    }
-    hypothesis["research_design"] = experiment
-    hypothesis["validation"] = (
-        f"{anchor['path']}:{anchor['line_start']} — {site['measurement']} " + hypothesis["validation"]
+    hypothesis["research_design"] = design
+    hypothesis["rank_score"] += (
+        int(bool(study["callers"]))
+        + int(bool(study["tests"]))
+        - 2 * int(bool(study["site_counterevidence_ids"]))
     )
-    hypothesis["rank_score"] += int(bool(study["callers"])) + int(bool(study["tests"]))
+    if study["site_counterevidence_ids"]:
+        hypothesis["rationale"] += (
+            " A prior negative report specifically names this site. Identify a changed workload, operation or backend before repeating it."
+        )
+    site = next(iter(study["operations"]), None)
+    if site:
+        anchor = site["anchor"]
+        design.update(site_id=anchor["id"], operation=site["operation"], capture=site["measurement"])
+        hypothesis["validation"] = (
+            f"{anchor['path']}:{anchor['line_start']} — {site['measurement']} " + hypothesis["validation"]
+        )
 
 
 def _site_experiment(parent, entry, trace, priors):
@@ -1008,7 +1156,19 @@ def _site_experiment(parent, entry, trace, priors):
     else:
         return None
     signature = fingerprint([parent["signature"], "traced intervention v1", anchor["id"], change])
-    prior = next((p for p in priors if p.get("signature") == signature), None)
+    prior = next(
+        (
+            p
+            for p in priors
+            if p.get("signature") == signature
+            or (
+                p.get("baseline_run_id") == parent["baseline_run_id"]
+                and (p.get("target") or {}).get("id") == anchor["id"]
+                and p.get("experiment") == change
+            )
+        ),
+        None,
+    )
     return {
         **parent,
         "signature": signature,

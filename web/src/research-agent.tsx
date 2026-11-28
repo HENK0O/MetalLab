@@ -37,20 +37,12 @@ const objectiveLabels: Record<string, string> = {
   peak_memory_bytes: "Peak allocator memory (bytes)",
 };
 
-function ResearchSources() {
+function LocalProviderOptions() {
   const [provider, setProvider] = useState(false),
     [share, setShare] = useState(false);
   return (
     <details className="plan-options">
-      <summary>Research sources</summary>
-      <p className="note">
-        The agent uses pinned engine source, optimization history, and local
-        measurements by default.
-      </p>
-      <label className="check-option">
-        <input name="public_research" type="checkbox" />
-        Retrieve relevant public papers and official technical sources.
-      </label>
+      <summary>Local model provider</summary>
       <label className="check-option">
         <input
           type="checkbox"
@@ -290,6 +282,12 @@ export function ResearchAgentLaunch({
             </div>
           </div>
         </div>
+        {canUseProfile && (
+          <label className="check-option public-research-option">
+            <input name="public_research" type="checkbox" />
+            Search public papers and upstream code
+          </label>
+        )}
         <details className="plan-options launch-options">
           <summary>Configuration</summary>
           <div className="manual-source-actions">
@@ -427,7 +425,7 @@ export function ResearchAgentLaunch({
                   />
                 </label>
               </details>
-              <ResearchSources />
+              <LocalProviderOptions />
             </>
           )}
         </details>

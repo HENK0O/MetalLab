@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from urllib.parse import urlsplit
 
 # Display copy for the deterministic experiments. Provider-authored and unrecognized
 # proposals retain their own intervention and validation language.
@@ -145,6 +146,91 @@ def _measured_observation(entry, baseline_id, artifacts):
     return None, None
 
 
+def _coverage(report, analysis):
+    corpus = (analysis.get("coverage") or {}).get("revision_study") or {}
+    fields: dict[str, int | bool] = {}
+    files, tests = corpus.get("files_read"), corpus.get("test_files_read")
+    if type(files) is int and type(tests) is int and 0 <= tests <= files:
+        fields.update(source_files=files - tests, test_files=tests)
+    comparisons = [
+        ((row.get("trace") or {}).get("path_comparison") or {}).get("paths") or []
+        for row in analysis.get("inventory") or []
+    ]
+    compared = [paths for paths in comparisons if len(paths) > 1]
+    if compared:
+        fields.update(
+            mechanisms_compared=len(compared),
+            paths_compared=len(
+                {path.get("definition_id") or path["target"]["id"] for paths in compared for path in paths}
+            ),
+        )
+    public = report.get("public") or {}
+    if type(public.get("enabled")) is bool:
+        fields["public_enabled"] = public["enabled"]
+    if type(public.get("calls")) is int:
+        fields["public_queries"] = public["calls"]
+    if "sources" in public:
+        fields["public_sources"] = len(public["sources"])
+    return fields
+
+
+def _reference_url(value):
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    return value if parsed.scheme == "https" and parsed.hostname and not parsed.username else None
+
+
+def _references(report, chosen, entry):
+    design = chosen.get("research_design") or {}
+    anchors = {anchor["id"]: anchor for anchor in entry.get("anchors", []) if anchor.get("id")}
+    refs = []
+    seen = set()
+
+    def cite(kind, anchor, note):
+        if not anchor or anchor.get("id") in seen:
+            return
+        seen.add(anchor.get("id"))
+        location = anchor.get("path") or anchor.get("symbol") or "Committed source"
+        if anchor.get("line_start"):
+            location += f":{anchor['line_start']}"
+        refs.append(
+            {"kind": kind, "label": location, "url": _reference_url(anchor.get("url")), "note": note}
+        )
+
+    cite("code", chosen["target"], "Selected operation in the pinned revision.")
+    comparison = design.get("path_comparison") or {}
+    for path in comparison.get("paths", [])[:3]:
+        target = path.get("target")
+        if target and target.get("id") != comparison.get("selected_target_id"):
+            cite("code", target, "Compare this plausible path in the same capture.")
+            break
+    for ref in design.get("test_ids", [])[:1]:
+        cite("test", anchors.get(ref), "Test reference associated with this implementation.")
+    for ref in design.get("site_counterevidence_ids", [])[:1]:
+        cite(
+            "counterevidence",
+            anchors.get(ref),
+            "A historical negative result names this operation. Check its workload and revision.",
+        )
+    public = {source["id"]: source for source in (report.get("public") or {}).get("sources", [])}
+    for row in chosen.get("literature_comparison", [])[:3]:
+        source = public.get(row.get("source_id"))
+        if source and source.get("title"):
+            refs.append(
+                {
+                    "kind": "public",
+                    "label": source["title"],
+                    "url": _reference_url(source.get("url")),
+                    "note": row.get("note") or row.get("applicability"),
+                }
+            )
+    return refs
+
+
 def summarize_result(report):
     """Return the same summary for new artifacts and read-only legacy reports."""
     baseline = report.get("baseline") or {}
@@ -165,6 +251,8 @@ def summarize_result(report):
         "baseline_id": run_id,
         "evidence_ids": refs,
         "hypothesis_signature": None,
+        "coverage": _coverage(report, analysis),
+        "references": [],
     }
     synthetic = (report.get("engine") or {}).get("adapter") == "fixture"
     if run_id:
@@ -179,6 +267,13 @@ def summarize_result(report):
     generated = diagnosis.get("generated_tokens") if isinstance(diagnosis, dict) else None
     if run_id and type(generated) is int and generated >= 0:
         observed.append(f"The {'simulated ' if synthetic else ''}run generated {generated:,} tokens.")
+    repeated = report.get("repeatability") or {}
+    if len(repeated.get("runs", [])) >= 3 and repeated.get("metric") in METRICS:
+        name, unit = METRICS[repeated["metric"]]
+        observed.append(
+            f"Across {len(repeated['runs'])} matching baselines, {name} ranged from "
+            f"{repeated['minimum']:,.1f} to {repeated['maximum']:,.1f} {unit}."
+        )
     if not completed:
         summary["headline"] = "A completed baseline is needed to select an experiment"
         return summary
@@ -242,5 +337,6 @@ def summarize_result(report):
         why=why,
         how_to_test=f"{test} Run both versions on the same prompts. Compare {metric_label} and peak memory, and check that the output tokens match.",
         hypothesis_signature=chosen.get("signature"),
+        references=_references(report, chosen, entry),
     )
     return summary

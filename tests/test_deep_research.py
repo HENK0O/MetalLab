@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from metallab.science import ScienceError, connectors, snapshot
-from metallab.science.deep_research import analyze_repository, suggest_hypotheses
+from metallab.science.deep_research import analyze_repository, attach_public_sources, suggest_hypotheses
 from metallab.science.public_research import discover_sources
 
 
@@ -16,9 +16,10 @@ def analyzed(tmp_path):
     repo = tmp_path / "engine"
     repo.mkdir()
     files = {
-        "native/src/linear.rs": "pub fn qmv_decode(a: &[f32]) {\n    if a.len() == 32 { qmv_tile(a); }\n}\n",
+        "native/src/linear.rs": "pub fn qmv_decode(a: &[f32]) {\n    let scratch = Vec::with_capacity(a.len());\n    if a.len() == 32 { qmv_tile(a); }\n}\n",
         "native/src/main.rs": "fn counters() {\n    mtp_blocks: mtp_session.as_ref().map(|s| s.blocks),\n}\n",
         "native/src/spec.rs": "fn verify_tokens() {\n    speculative_generate_step();\n}\n",
+        "native/src/dispatch.rs": "fn generate_one(x: &[f32]) {\n    qmv_decode(x);\n}\nfn qmv_tile(x: &[f32]) {\n    consume_tile(x);\n}\n",
         "native/src/tests_qmv.rs": "fn qmv_controls() {\n    qmv_decode(&[]);\n}\n",
         "docs/measurements/before/native/linear.rs": "fn archived_qmv() { qmv_old(); }\n",
         "native/src/array.rs": "#[cfg(test)]\nmod tests {\n    fn allocator_preserves_live_objects() { clear_cache(); }\n}\n",
@@ -298,3 +299,107 @@ def test_high_acceptance_prefers_common_width_and_keeps_rejection_controls(analy
     assert "45 of 46" in idea["reason"] and "dominant verification width" in idea["experiment"]
     assert "partial acceptance" in idea["validation"]
     assert _outcome("No regression was seen for QMV.") != "historical negative"
+
+
+def test_deep_traces_immutable_functions_and_reports_useful_independent_checkpoints(analyzed):
+    db, snap, scope, sample = analyzed
+    checkpoints = []
+    result = analyze_repository(
+        db,
+        snap,
+        scope=scope,
+        measurement=sample,
+        depth="deep",
+        checkpoint=lambda stage, snapshot: checkpoints.append((stage, snapshot)),
+    )
+    assert len(checkpoints) == 21 and checkpoints[-1][0] == "synthesis"
+    assert [r["progress"]["completed"] for _, r in checkpoints] == list(range(1, 22))
+    assert all(r["progress"]["total"] == 21 for _, r in checkpoints)
+    assert not checkpoints[0][1]["inventory"]
+    assert not checkpoints[2][1]["inventory"][0].get("trace")
+    assert checkpoints[1][1]["coverage"]["revision_study"]["files_read"] > 0
+    qmv = next(r for r in result["inventory"] if r["mechanism"] == "quantized_matmul")
+    trace = qmv["trace"]
+    assert trace["definition"]["symbol"] == "qmv_decode"
+    assert any(a["symbol"] == "generate_one" for a in trace["callers"])
+    assert any(e["definition"]["symbol"] == "qmv_tile" for e in trace["callees"])
+    assert any(a["path"] == "native/src/tests_qmv.rs" for a in trace["tests"])
+    assert any("Vec::with_capacity" in op["anchor"]["excerpt"] for op in trace["operations"])
+    assert trace["historical_counterevidence"] and trace["runtime_evidence_ids"] == []
+    scratch = next(
+        h for h in result["hypotheses"] if h["title"] == "Reuse shape-stable scratch storage in qmv_decode"
+    )
+    assert scratch["operation"] == "let scratch = Vec::with_capacity(a.len());"
+    assert scratch["research_design"]["site_id"] == scratch["target"]["id"]
+    assert scratch["research_design"]["counterevidence_ids"] and "peak memory" in scratch["falsifier"]
+    assert all(a["path"] != "docs/measurements/before/native/linear.rs" for a in qmv["anchors"])
+    assert all(a["id"] in {r["id"] for r in qmv["anchors"]} for a in trace["callers"] + trace["tests"])
+    assert json.loads(json.dumps(result)) == result
+    repeated = analyze_repository(db, snap, scope=scope, measurement=sample, depth="deep")
+    assert result == repeated
+
+
+def test_deep_work_may_stop_after_each_completed_work_unit(analyzed):
+    db, snap, scope, sample = analyzed
+    recorded = []
+
+    class FinishedEarly(Exception):
+        pass
+
+    def stop(stage, partial):
+        recorded.append(partial)
+        if stage == "inventory.attention":
+            raise FinishedEarly
+
+    with pytest.raises(FinishedEarly):
+        analyze_repository(db, snap, scope=scope, measurement=sample, depth="deep", checkpoint=stop)
+    assert len(recorded) == 5 and recorded[-1]["progress"]["completed"] == 5
+    assert len(recorded[-1]["inventory"]) == 3 and recorded[-1]["coverage"]["revision_study"]["lines_read"]
+    partial = attach_public_sources(recorded[-1], [])
+    assert partial["inventory"] == recorded[-1]["inventory"]
+
+
+def test_deep_request_budget_deduplication_and_checkpoints(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = []
+
+    def fetch(conn, method, path, body, cap):
+        calls.append((conn.host, parse_qs(urlsplit(path).query), body))
+        if conn.host == "api.github.com":
+            return '{"items":[]}'
+        return """<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2410.12345v1</id>
+        <title>GPU attention kernels with a KV cache for language model inference</title>
+        <summary>An H100 attention kernel improves throughput during long-context LLM serving.</summary>
+        </entry></feed>"""
+
+    monkeypatch.setattr(connectors, "_read", fetch)
+    partials = []
+    result = discover_sources(
+        ["attention", "cache_growth"],
+        enabled=True,
+        max_calls=8,
+        depth="deep",
+        checkpoint=lambda _, row: partials.append(row),
+    )
+    assert len(calls) == result["calls"] == len(partials) == 8
+    assert len(partials[0]["queries"]) == 1 and len(partials[-1]["queries"]) == 8
+    source = result["sources"][0]
+    assert source["mechanisms"] == ["attention", "cache_growth"] and len(result["sources"]) == 1
+    assert source["transfer"]["hardware_mentioned"] == ["NVIDIA GPU"]
+    assert "throughput" in source["transfer"]["comparison_dimensions"]
+    assert {host for host, _, _ in calls} == {"api.github.com", "export.arxiv.org"}
+    assert any("repo:ml-explore/mlx " in row.get("q", [""])[0] for _, row, _ in calls)
+    assert all(body is None for _, _, body in calls)
+    local = {"hypotheses": [{"mechanism": "cache_growth", "target": {"id": "site"}}]}
+    linked = attach_public_sources(local, result["sources"])
+    assert linked["hypotheses"][0]["source_ids"] == [source["id"]]
+    assert local["hypotheses"] == [{"mechanism": "cache_growth", "target": {"id": "site"}}]
+
+    def stop(_, row):
+        assert row["calls"] == 1 and row["sources"]
+        raise RuntimeError("Finish now")
+
+    with pytest.raises(RuntimeError, match="Finish now"):
+        discover_sources(["attention"], enabled=True, max_calls=4, depth="deep", checkpoint=stop)
+    assert len(calls) == 9

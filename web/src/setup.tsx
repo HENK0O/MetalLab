@@ -1,7 +1,8 @@
 import { ThemeSettings } from "./theme-settings";
 import { LocalModels } from "./local-models";
+import { EngineConnections } from "./engine-connection";
 import { RecoveryInventory } from "./maintenance";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, FlaskConical, FolderGit2 } from "lucide-react";
 import {
   ActionForm,
@@ -228,13 +229,6 @@ function WorkloadForm({
   );
 }
 export function Setup({ workspace: w, refresh, selected }: ViewProps) {
-  const advanced = useRef<HTMLDetailsElement>(null);
-  function openAdvanced() {
-    if (!advanced.current) return;
-    advanced.current.open = true;
-    advanced.current.querySelector("summary")?.focus();
-    advanced.current.scrollIntoView({ block: "start" });
-  }
   const [tab, setTab] = useState("Engine");
   const totals = [w.engines.length, w.models.length, w.workloads.length];
   const fields = async (route: string, data: FormData, key: string) => {
@@ -254,13 +248,14 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
             : "Find and test optimizations for a model on your Mac."
         }
       />
-      <LocalModels
+      <EngineConnections
+        key={string(w.settings.workspace)}
         workspace={w}
         refresh={refresh}
-        selected={selected}
-        openAdvanced={openAdvanced}
-      />
-      <details className="advanced-setup panel" ref={advanced}>
+      >
+        <LocalModels workspace={w} refresh={refresh} selected={selected} />
+      </EngineConnections>
+      <details className="advanced-setup panel">
         <summary className="panel-header">
           <strong>Advanced setup</strong>
         </summary>

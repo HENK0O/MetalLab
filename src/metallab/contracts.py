@@ -12,7 +12,7 @@ class Input(BaseModel):
 class EngineInput(Input):
     adapter: Literal["mlxl3", "mlx-lm"]
     path: str = Field(min_length=1, max_length=4096)
-    revision: str = Field(default="HEAD", min_length=1, max_length=200)
+    revision: str | None = Field(default=None, min_length=1, max_length=200)
     executable: str | None = Field(default=None, max_length=4096)
 
 

@@ -544,3 +544,261 @@ test("baseline progress distinguishes a queued job from a confirmed model load",
     page.getByText(/No model-load confirmation was recorded/),
   ).toBeVisible();
 });
+
+test("research shows confirmed stage counts and saves a partial report on request", async ({
+  page,
+  agent,
+}) => {
+  const investigation = {
+    id: "research-progress",
+    name: "Example model",
+    status: "analyzing",
+    research: { goal: "Trace the decode path", public_research: true },
+    research_progress: {
+      phase: "source_review",
+      label: "Inspecting decode dispatch",
+      completed: 2,
+      total: 5,
+      work: { completed: 1, total: 3 },
+    },
+    finish_requested_at: "",
+    report_status: "",
+    report_id: "",
+  };
+  await page.route("**/api/v1/state", async (route) => {
+    await route.fulfill({
+      json: {
+        fixture: false,
+        investigations: [investigation],
+        jobs: [],
+        engines: [],
+        models: [],
+        workloads: [],
+        runs: [],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: {},
+      },
+    });
+  });
+  await page.route(
+    "**/investigations/research-progress/finish",
+    async (route) => {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({});
+      investigation.finish_requested_at = "2026-01-01T00:00:00Z";
+      await route.fulfill({ json: investigation });
+    },
+  );
+  await page.route(
+    "**/investigations/research-progress/report",
+    async (route) => {
+      await route.fulfill({
+        contentType: "text/markdown",
+        body: "# Partial report\n\nEvidence collected before stopping.\n",
+      });
+    },
+  );
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const progress = page.getByRole("progressbar", {
+    name: "Research stages completed",
+  });
+  await expect(progress).toHaveAttribute("value", "2");
+  await expect(progress).toHaveAttribute("max", "5");
+  await expect(page.getByText("Inspecting decode dispatch")).toBeVisible();
+  await expect(page.getByText("1 of 3 checks in this stage")).toBeVisible();
+
+  await page.getByRole("button", { name: "Stop and save report" }).click();
+  await expect(
+    page.getByRole("button", { name: "Saving partial report…" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("link", { name: "Download Markdown report" }),
+  ).toBeHidden();
+
+  investigation.status = "stopped";
+  investigation.report_status = "partial";
+  investigation.report_id = "report";
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Partial optimization report" }),
+  ).toBeVisible();
+  await expect(progress).toHaveAttribute("value", "2");
+  await expect(progress).toHaveAttribute("max", "5");
+  const download = page.getByRole("link", { name: "Download Markdown report" });
+  await expect(download).toHaveAttribute("download", /-partial\.md$/);
+  const received = page.waitForEvent("download");
+  await download.click();
+  expect((await received).suggestedFilename()).toMatch(/-partial\.md$/);
+});
+
+test("connects the engine before research and retains its selected checkout", async ({
+  page,
+  agent,
+}) => {
+  const engine = {
+    id: "runtime",
+    kind: "mlxl3",
+    adapter: "mlxl3",
+    name: "Installed engine",
+    commit: "a".repeat(40),
+    runtime: "/local/bin/mlxl3-rs",
+    runtime_only: true,
+    source_path: "",
+  };
+  const engines = [engine];
+  const model = {
+    path: "/local/model",
+    name: "Example checkpoint",
+    kind: "mlxl3",
+    engine_ready: true,
+    ready: true,
+  };
+  const investigation = {
+    id: "prior",
+    name: model.name,
+    model_path: model.path,
+    adapter: "mlxl3",
+    engine_id: "runtime",
+    status: "completed",
+  };
+  const runs = [investigation];
+  await page.route("**/api/v1/state", (route) =>
+    route.fulfill({
+      json: {
+        fixture: false,
+        engines,
+        investigations: runs,
+        jobs: [],
+        models: [],
+        workloads: [],
+        runs: [],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: { workspace: "/private/example" },
+      },
+    }),
+  );
+  await page.route("**/api/v1/engines", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      adapter: "mlxl3",
+      path: "/local/engine",
+      revision: "optimized",
+      executable: "/local/bin/optimized",
+    });
+    const saved = {
+      ...engine,
+      id: "connected",
+      name: "Local engine",
+      runtime_only: false,
+      source_path: "/local/engine",
+      runtime: "/local/bin/optimized",
+      commit: "b".repeat(40),
+    };
+    engines.push(saved);
+    await route.fulfill({ json: saved });
+  });
+  await page.route("**/api/v1/local-models/search", (route) =>
+    route.fulfill({
+      json: { items: [model], searched: ["/local"], truncated: false },
+    }),
+  );
+  await page.route("**/api/v1/research-profiles?*", async (route) => {
+    expect(new URL(route.request().url()).searchParams.get("engine_id")).toBe(
+      "connected",
+    );
+    await route.fulfill({
+      json: {
+        desktop: {
+          available: true,
+          label: "Engine defaults",
+          values: {},
+          limitations: [],
+        },
+      },
+    });
+  });
+  let launch;
+  await page.route("**/api/v1/investigations", async (route) => {
+    launch = route.request().postDataJSON();
+    const queued = {
+      ...investigation,
+      id: "new-run",
+      status: "queued",
+      engine_id: launch.engine_id,
+    };
+    runs.unshift(queued);
+    await route.fulfill({ json: queued });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const connection = page.getByRole("region", { name: "Engine repository" });
+  await connection.getByRole("button", { name: "Connect repository" }).click();
+  await connection
+    .getByRole("textbox", { name: "Local repository folder" })
+    .fill("/local/engine");
+  await connection.getByText("Revision and runtime", { exact: true }).click();
+  await connection
+    .getByRole("textbox", { name: "Branch, tag, or commit" })
+    .fill("optimized");
+  await connection
+    .getByRole("textbox", { name: "Runtime executable path" })
+    .fill("/local/bin/optimized");
+  await connection.getByRole("button", { name: "Save connection" }).click();
+  await connection.getByText("Connection details", { exact: true }).click();
+  await expect(
+    connection.getByText("/local/engine", { exact: true }),
+  ).toBeVisible();
+
+  engines.unshift({
+    ...engines[1],
+    id: "another",
+    source_path: "/local/another",
+    runtime: "/local/bin/another",
+  });
+  await page.reload();
+  await connection.getByText("Connection details", { exact: true }).click();
+  await expect(
+    connection.getByText("/local/engine", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Find local models" }).click();
+  await page.getByRole("radio", { name: /Example checkpoint/ }).check();
+  const launcher = page.getByRole("region", { name: "Optimization agent" });
+  await expect(
+    launcher.getByText("/local/bin/optimized", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    launcher.getByText("Engine defaults", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(
+    launcher.getByText(/runs the executable directly with the engine/),
+  ).toBeVisible();
+  await page.goto(agent.url + "/#setup/prior");
+  await expect(
+    launcher.getByText("/local/bin/optimized", { exact: true }),
+  ).toBeVisible();
+  await launcher
+    .getByRole("button", { name: "Run optimization agent" })
+    .click();
+  await expect(page).toHaveURL(/#setup\/new-run$/);
+  expect(launch).toMatchObject({
+    model_path: model.path,
+    engine_id: "connected",
+    research: {
+      profile: "desktop",
+      public_research: false,
+      share_excerpts: false,
+    },
+  });
+});

@@ -284,11 +284,14 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     assert worker.step() is False
 
 
-@pytest.mark.parametrize("measured", [True, False])
-def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monkeypatch, measured):
+@pytest.mark.parametrize(
+    "ending", ["complete", "failed baseline", "queued", "preparation", "benchmark", "source review"]
+)
+def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monkeypatch, ending):
     import subprocess
 
     from metallab import adapters, discovery, investigations, science
+    from metallab.science import deep_research
 
     repository = tmp_path / "engine"
     repository.mkdir()
@@ -333,8 +336,14 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
             },
         )
     native = adapters.benchmark
+    stopped_early = ending in {"queued", "preparation", "benchmark", "source review"}
+    measured = ending in {"complete", "source review"}
 
     def measurement(engine, _model, workload, config, **kwargs):
+        if ending == "benchmark":
+            stopped = client.post(f"/api/v1/investigations/{rid}/finish", json={}).json()
+            assert stopped["finish_requested_at"]
+            assert kwargs["cancelled"]()
         if not measured:
             raise adapters.AdapterError("memory_pressure", "The test runtime stopped.")
         record = native({"kind": "fixture"}, {"kind": "fixture"}, workload, config, **kwargs)
@@ -362,11 +371,46 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
     )
     assert start.status_code == 200, start.text
     rid = start.json()["id"]
+    assert start.json()["research_progress"]["completed"] == 0
+    if ending == "queued":
+        stop = client.post(f"/api/v1/investigations/{rid}/finish", json={}).json()
+        repeated = client.post(f"/api/v1/investigations/{rid}/finish", json={}).json()
+        assert repeated["analysis_job_id"] == stop["analysis_job_id"]
+    elif ending == "preparation":
+        prepare_model = lab.prepare_model
+
+        def finish_during_preparation(path):
+            stopped = client.post(f"/api/v1/investigations/{rid}/finish", json={}).json()
+            assert stopped["status"] == "preparing"
+            return prepare_model(path)
+
+        lab.prepare_model = finish_during_preparation
+    elif ending == "source review":
+        analyze = deep_research.analyze_repository
+
+        def finish_at_first_inventory(*args, checkpoint, **kwargs):
+            def stop_at_checkpoint(stage, data):
+                if stage.startswith("inventory."):
+                    assert data["inventory"]
+                    stopped = client.post(f"/api/v1/investigations/{rid}/finish", json={}).json()
+                    assert stopped["status"] == "analyzing"
+                    worker.shutdown.set()
+                checkpoint(stage, data)
+
+            return analyze(*args, **kwargs, checkpoint=stop_at_checkpoint)
+
+        monkeypatch.setattr(deep_research, "analyze_repository", finish_at_first_inventory)
     while worker.step():
         investigations.advance(lab)
     detail = client.get(f"/api/v1/investigations/{rid}").json()
-    assert detail.get("status") == "completed", detail
-    assert detail["research_summary"]["baseline_status"] == ("completed" if measured else "failed")
+    assert detail.get("status") == ("stopped" if stopped_early else "completed"), detail
+    baseline_status = {
+        "queued": "not started",
+        "preparation": "not started",
+        "benchmark": "cancelled",
+        "failed baseline": "failed",
+    }.get(ending, "completed")
+    assert detail["research_summary"]["baseline_status"] == baseline_status
     assert detail["research_summary"]["commit"] == snapshot["commit"]
     markdown = client.get(f"/api/v1/investigations/{rid}/report")
     assert markdown.is_success
@@ -374,10 +418,23 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
     assert "# MetalLab optimization investigation" in markdown.text
     assert snapshot["commit"] in markdown.text and "private workload text" not in markdown.text
     config = client.get(f"/api/v1/investigations/{rid}/report?format=json").json()
+    if stopped_early:
+        progress = detail["research_progress"]
+        assert detail["report_status"] == config["status"] == "partial"
+        assert progress["completed"] < progress["total"]
+        assert config["stopped_at"] == progress
+        assert "-partial.md" in markdown.headers["content-disposition"]
+        assert "Last checkpoint" in markdown.text
+        assert bool(config["analysis"].get("inventory")) == (ending == "source review")
+    else:
+        assert detail["research_progress"]["completed"] == detail["research_progress"]["total"]
+        assert config["analysis"]["depth"] == "deep"
+        assert "revision_study" in markdown.text
     if measured:
         assert config["baseline"]["metrics"]["prefill_tps"] > 0
     else:
         assert config["baseline"]["metrics"] == {}
-        assert "The test runtime stopped." in markdown.text
+        if ending == "failed baseline":
+            assert "The test runtime stopped." in markdown.text
     assert config["public"]["calls"] == 0
     assert config["engine"]["source_connected"] is True

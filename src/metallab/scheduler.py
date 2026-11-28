@@ -29,6 +29,18 @@ class Scheduler:
         with self.s.transaction() as db:
             for job in self.s.items(db, "jobs"):
                 if job["status"] in ("preparing", "running", "validating"):
+                    if job["kind"] in {"investigation", "optimization_research"}:
+                        target = self.s.get(db, job["target_id"], "investigations")
+                        if target.get("report_id"):
+                            self.lab.end(db, job, target["status"], target["reason"])
+                            continue
+                        if job["kind"] == "investigation" and target.get("baseline_job_id"):
+                            self.lab.end(db, job, "completed", "The reference measurement was queued.")
+                            continue
+                        if target.get("finish_requested_at") and target["status"] in investigations.ACTIVE:
+                            self.lab.end(db, job, "interrupted", "Agent restarted while saving findings.")
+                            investigations.queue_research(self.lab, db, target)
+                            continue
                     self.s.update(
                         db,
                         job["target_id"],
@@ -381,13 +393,17 @@ class Scheduler:
                 self.s.event(db, job["id"], "preparing", "Acquired the exclusive measurement lease.")
             started = time.monotonic()
             try:
-                self.execute(job)
+                outcome = self.execute(job)
                 state, reason, guard = "completed", "Execution completed.", False
                 if job["kind"] == "optimization_research":
                     reason = "Optimization report ready."
+                    if outcome == "partial":
+                        state, reason = "stopped", "Stopped by user. Partial report ready."
             except Exception as exc:  # noqa: BLE001 - persist failures at the job boundary
                 state = "failed"
-                if isinstance(exc, Problem) and exc.code in ("cancelled", "paused", "interrupted"):
+                if isinstance(exc, Problem) and exc.code == "finish_research":
+                    state = "cancelled"
+                elif isinstance(exc, Problem) and exc.code in ("cancelled", "paused", "interrupted"):
                     state = exc.code if exc.code != "paused" else "interrupted"
                 reason = str(exc)[:1200] or type(exc).__name__
                 guard = getattr(exc, "code", None) in (
@@ -397,7 +413,16 @@ class Scheduler:
                     "thermal_pressure",
                 )
             with self.s.transaction() as db:
-                if job["kind"] != "investigation" or state != "completed":
+                target = self.s.get(db, job["target_id"])
+                if (
+                    job["kind"] == "investigation"
+                    and target.get("finish_requested_at")
+                    and target["status"] in {"queued", "preparing"}
+                ):
+                    investigations.queue_research(self.lab, db, target)
+                elif (job["kind"] != "investigation" or state != "completed") and not target.get(
+                    "report_id"
+                ):
                     self.s.update(db, job["target_id"], status=state, reason=reason, guard=guard)
                 self.s.update(
                     db,
@@ -419,27 +444,55 @@ class Scheduler:
         rid = job["target_id"]
         with self.s.transaction() as db:
             target = self.s.get(db, rid)
+            if (
+                job["kind"] in {"investigation", "optimization_research"}
+                and target["status"] == "cancelled"
+            ):
+                raise Problem("cancelled", "The investigation was cancelled.")
             self.s.update(db, job["id"], status="running")
             self.s.event(db, job["id"], "running", "Started the frozen plan.")
-            if job["kind"] == "index":
-                coverage = science.index_snapshot(db, target["snapshot"])
-                self.s.update(db, rid, coverage=coverage)
-                return
             preparing_investigation = job["kind"] == "investigation"
             if preparing_investigation:
-                self.s.update(db, rid, status="preparing")
-                self.s.event(db, rid, "preparing", "Checking the selected checkpoint and engine.")
+                label = "Checking the selected checkpoint and engine."
+                self.s.update(
+                    db,
+                    rid,
+                    status="preparing",
+                    **(
+                        {
+                            "research_progress": investigations.research_progress(
+                                target["research"], "preparing", label
+                            )
+                        }
+                        if target.get("research") is not None
+                        else {}
+                    ),
+                )
+                self.s.event(db, rid, "preparing", label)
                 session = None
                 sid = None
-            else:
-                if job["kind"] != "optimization_research":
-                    self.s.update(db, rid, status="running")
+            elif job["kind"] == "optimization_research":
+                run = self.s.get(db, target["run_id"]) if target.get("run_id") else {}
+                engine_id = run.get("engine_id") or target.get("engine_id")
+                engine = self.s.get(db, engine_id) if engine_id else {"kind": target["adapter"]}
+                model = self.s.get(db, run["model_id"]) if run else {"name": target["name"]}
+                workload = self.s.get(db, run["workload_id"]) if run else {}
+                session = None
+                sid = None
+            elif job["kind"] != "index":
+                self.s.update(db, rid, status="running")
                 run = target if job["kind"] == "baseline" else self.s.get(db, target["run_id"])
                 engine = self.s.get(db, run["engine_id"])
                 model = self.s.get(db, run["model_id"])
                 workload = self.s.get(db, run["workload_id"])
                 sid = target.get("session_id")
                 session = self.s.get(db, sid) if sid else None
+        if job["kind"] == "index":
+            with self.s.connection() as db:
+                coverage = science.index_snapshot(db, target["snapshot"])
+            with self.s.transaction() as db:
+                self.s.update(db, rid, coverage=coverage)
+            return
         limit = target.get("plan", {}).get("per_job_seconds", 600)
         if session:
             limit = min(limit, session["deadline"] - time.time())
@@ -462,6 +515,8 @@ class Scheduler:
                     db.execute("UPDATE lease SET heartbeat=? WHERE job=?", (now(), job["id"]))
                     if j.get("cancel_requested"):
                         raise Problem("cancelled", "Cancelled by user.")
+                    if preparing_investigation and self.s.get(db, rid).get("finish_requested_at"):
+                        raise Problem("finish_research", "Stopped before the baseline started.")
                     if session and self.s.get(db, sid)["status"] == "pausing" and force:
                         raise Problem("paused", "Session paused at a bounded checkpoint.")
                 issue = disk_guard(self.s.root)
@@ -481,14 +536,13 @@ class Scheduler:
                 return True
             return False
 
-        check(True)
-        if preparing_investigation:
-            investigations.prepare(self.lab, target, check)
-            return
         if job["kind"] == "optimization_research":
             from . import research_agent
 
-            research_agent.execute(self.lab, target, run, engine, model, workload, check)
+            return research_agent.execute(self.lab, target, run, engine, model, workload, check)
+        check(True)
+        if preparing_investigation:
+            investigations.prepare(self.lab, target, check)
             return
         runtime_profile = run.get("runtime_profile")
         hardware = adapters.hardware_profile()
@@ -605,6 +659,16 @@ class Scheduler:
                     model_loaded_at=loaded_at,
                 )
                 self.s.event(db, job["id"], phase, MEASUREMENT_PHASES[phase])
+                if investigation_id := run.get("investigation_id"):
+                    item = self.s.get(db, investigation_id, "investigations")
+                    if item.get("research") is not None and not item.get("finish_requested_at"):
+                        self.s.update(
+                            db,
+                            investigation_id,
+                            research_progress=investigations.research_progress(
+                                item["research"], "benchmarking", MEASUREMENT_PHASES[phase]
+                            ),
+                        )
 
         def measure(case, delta, side):
             check(True)

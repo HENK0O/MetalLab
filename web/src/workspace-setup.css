@@ -1,0 +1,143 @@
+.repository-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.repository-icon {
+  display: grid;
+  flex: 0 0 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--edge);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.repository-title {
+  flex: 1;
+  min-width: 0;
+}
+.repository-title h2,
+.repository-title p,
+.launch-summary p,
+.launch-connection-note p {
+  margin: 0;
+}
+.repository-title p,
+.launch-summary p,
+.launch-connection-note p,
+.repository-summary details {
+  color: var(--muted);
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+.repository-title p {
+  margin-top: 3px;
+}
+.repository-summary,
+.repository-editor {
+  padding: 15px 20px;
+  border-top: 1px solid var(--line);
+}
+.repository-summary {
+  display: grid;
+  gap: 6px;
+}
+.repository-summary > div,
+.repository-commit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.repository-commit {
+  gap: 4px;
+  color: var(--muted);
+  font: 0.77rem var(--mono, monospace);
+}
+.repository-summary code,
+.launch-summary code {
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}
+.repository-summary summary {
+  cursor: pointer;
+}
+.repository-editor .action-form {
+  padding: 16px 0 2px;
+}
+.repository-editor .plan-options {
+  padding: 8px 0;
+  border-bottom: 0;
+}
+.repository-editor .plan-options .fields {
+  margin-bottom: 0;
+}
+.launch-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.launch-summary > div {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 5px;
+}
+.launch-summary > div > span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.launch-connection-note {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.launch-options > .fields,
+.launch-options > .disclosure,
+.launch-options > .plan-options {
+  margin: 12px 0 0;
+}
+.launch-options .plan-options {
+  border-bottom: 0;
+}
+.optimization-progress .research-launch > .action-form {
+  padding: 20px;
+}
+.model-results > .research-launch {
+  margin-inline: 20px;
+}
+.model-options {
+  max-height: 340px;
+  overflow-y: auto;
+}
+.new-investigation {
+  margin-bottom: 18px;
+}
+@media (max-width: 640px) {
+  .repository-heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 9px;
+  }
+  .repository-heading button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .launch-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-results > .research-launch {
+    margin-inline: 10px;
+  }
+}
+.repository-summary details dl {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+}
+.repository-summary details dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+}

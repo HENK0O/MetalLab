@@ -214,7 +214,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
         from . import adapters, discovery
 
         found = discovery.inspect_candidate(model_path)
-        if found["kind"] != "mlxl3" or not found["ready"]:
+        if not found or found["kind"] != "mlxl3" or not found["ready"]:
             return {
                 "desktop": {"available": False, "label": "MLXL3 Desktop", "values": {}, "limitations": []}
             }
@@ -259,10 +259,13 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                 raise Problem("report_pending", "The optimization report is not ready yet.", 404)
             artifact = store.get(db, report_id, "artifacts")
         suffix, content_type = ("json", "application/json") if format == "json" else ("md", "text/markdown")
+        partial = "-partial" if item.get("report_status") == "partial" else ""
         return Response(
             store.artifact_bytes(artifact),
             media_type=content_type,
-            headers={"Content-Disposition": f'attachment; filename="metallab-optimization-{rid}.{suffix}"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="metallab-optimization-{rid}{partial}.{suffix}"'
+            },
         )
 
     @app.post(prefix + "/investigations/{rid}/cancel")
@@ -271,6 +274,13 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
         with store.transaction() as db:
             return cancel(lab, db, rid)
+
+    @app.post(prefix + "/investigations/{rid}/finish")
+    def finish_investigation(rid: str):
+        from .investigations import finish
+
+        with store.transaction() as db:
+            return finish(lab, db, rid)
 
     @app.post(prefix + "/workloads")
     def workload(req: Request, data: c.WorkloadInput):

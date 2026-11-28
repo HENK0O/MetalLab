@@ -81,15 +81,19 @@ class Lab:
             raise Problem("fixture_workspace", "Register real inputs in a separate empty workspace.", 409)
 
     def prepare_engine(self, params):
-        from . import adapters, science
+        from . import adapters, discovery, science
 
         source = Path(params["path"]).expanduser().resolve(strict=True)
         if source == self.s.root or source in self.s.root.parents or self.s.root in source.parents:
             raise Problem("overlap", "Keep the workspace and input checkout in separate directories.")
-        snap = science.snapshot(source, params["revision"], self.s.root / "sources")
-        engine = adapters.register_engine(
-            params["adapter"], str(snap["path"]), snap["commit"], params.get("executable")
-        )
+        revision = params.get("revision")
+        runtime = params.get("executable")
+        if not runtime:
+            found = discovery.find_engine(params["adapter"], project_root=source)
+            runtime = found.get("executable")
+            revision = revision or found.get("revision")
+        snap = science.snapshot(source, revision or "HEAD", self.s.root / "sources")
+        engine = adapters.register_engine(params["adapter"], str(snap["path"]), snap["commit"], runtime)
         return {
             **engine,
             "adapter": params["adapter"],

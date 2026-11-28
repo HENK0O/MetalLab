@@ -147,6 +147,43 @@ def index_snapshot(db: sqlite3.Connection, snap: dict):
         "history_subjects": 0,
         "limitations": "Static symbol and text coverage. Runtime activation requires run-scoped evidence.",
     }
+    # Prepare Git objects before taking the write lock so a stop request can be recorded.
+    prepared = []
+    uncached = {}
+    for mode, oid, size, name in entries:
+        if mode == "040000":
+            continue
+        report["tracked_files"] += 1
+        if (
+            mode not in {"100644", "100755"}
+            or size > MAX_BODY
+            or report["indexed_bytes"] + size > MAX_CORPUS
+            or not _supported(name)
+        ):
+            report["skipped_files"] += 1
+            continue
+        cached = db.execute(
+            "SELECT chunks FROM science_blob WHERE digest=? AND extractor=?", (oid, VERSION)
+        ).fetchone()
+        if cached:
+            chunks = json.loads(cached[0])
+        else:
+            if oid not in uncached:
+                uncached[oid] = _chunks(git(repo, "cat-file", "blob", oid).stdout)
+            chunks = uncached[oid]
+        if not chunks:
+            report["skipped_files"] += 1
+            continue
+        kind = "source"
+        if "opti" in name.lower() and name.endswith(".md"):
+            kind = "journal"
+        elif name.endswith(".json"):
+            kind = "measurement manifest"
+        prepared.append((oid, name, kind, chunks))
+        report["indexed_files"] += 1
+        report["indexed_bytes"] += size
+    history = repo.parent / "history.json"
+    subjects = json.loads(history.read_text()) if history.exists() else []
     # Release a failed index atomically. Never expose partially indexed coverage.
     db.execute("SAVEPOINT rebuild_evidence")
     try:
@@ -155,44 +192,15 @@ def index_snapshot(db: sqlite3.Connection, snap: dict):
             (snap["id"],),
         )
         db.execute("DELETE FROM science_evidence WHERE snapshot_id=?", (snap["id"],))
-        for mode, oid, size, name in entries:
-            if mode == "040000":
-                continue
-            report["tracked_files"] += 1
-            if (
-                mode not in {"100644", "100755"}
-                or size > MAX_BODY
-                or report["indexed_bytes"] + size > MAX_CORPUS
-                or not _supported(name)
-            ):
-                report["skipped_files"] += 1
-                continue
-            cached = db.execute(
-                "SELECT chunks FROM science_blob WHERE digest=? AND extractor=?", (oid, VERSION)
-            ).fetchone()
-            if cached:
-                chunks = json.loads(cached[0])
-            else:
-                chunks = _chunks(git(repo, "cat-file", "blob", oid).stdout)
-                db.execute(
-                    "INSERT OR IGNORE INTO science_blob VALUES(?,?,?)", (oid, VERSION, json.dumps(chunks))
-                )
-            if not chunks:
-                report["skipped_files"] += 1
-                continue
-            kind = "source"
-            if "opti" in name.lower() and name.endswith(".md"):
-                kind = "journal"
-            elif name.endswith(".json"):
-                kind = "measurement manifest"
+        db.executemany(
+            "INSERT OR IGNORE INTO science_blob VALUES(?,?,?)",
+            ((oid, VERSION, json.dumps(chunks)) for oid, chunks in uncached.items()),
+        )
+        for oid, name, kind, chunks in prepared:
             _insert(db, snap, snap["commit"], oid, name, kind, chunks)
-            report["indexed_files"] += 1
-            report["indexed_bytes"] += size
-        history = repo.parent / "history.json"
-        if history.exists():
-            for commit, subject in json.loads(history.read_text()):
-                _insert(db, snap, commit, None, "", "history", [("", None, None, subject[:500])])
-                report["history_subjects"] += 1
+        for commit, subject in subjects:
+            _insert(db, snap, commit, None, "", "history", [("", None, None, subject[:500])])
+        report["history_subjects"] = len(subjects)
         db.execute(
             "INSERT OR REPLACE INTO science_coverage VALUES(?,?,?)",
             (snap["id"], snap["commit"], json.dumps(report)),

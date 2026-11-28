@@ -17,7 +17,7 @@ npm --prefix web run build
 uv run metallab serve --open
 ```
 
-Open **Setup** and select **Find local models**. Choose a model and select **Run optimization agent** to compare its settings against the connected source and generate a research report. The search covers common model folders on the Mac and can also check a folder you specify. Use **Advanced setup** for a custom engine, revision or workload.
+Open **Setup**, use **Connect repository** to pin the engine source, then use **Find local models** to choose a checkpoint. Select **Run optimization agent** to measure the selected executable and profile, inspect the source, and generate a research report. The progress view shows the current work and offers **Stop and save report** to export the findings collected so far.
 
 Select **Load fixture workspace** in a separate workspace to try a synthetic baseline. After installation, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
 

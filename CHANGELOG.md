@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Connect an engine repository directly from Setup, trace implementation and tests in a deeper review, and save a partial report from the progress view.
 - Run repository-aware optimization research with an MLXL3 Desktop or controlled baseline, bounded source retrieval and automatically saved Markdown and JSON reports.
 - Continue native loading and generation through memory warnings. Stop after three seconds of sustained critical pressure and retain separate MLXL3 startup and generation memory counters.
 - Choose a gradient palette in Settings → Theme. The browser remembers the selection.

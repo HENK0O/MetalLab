@@ -5,9 +5,10 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
+from .investigations import research_progress
 from .store import Problem, digest, now
 
-PUBLIC_CALLS = 3
+PUBLIC_CALLS = 8
 PROVIDER_CANDIDATES = 3
 UNITS = {
     "decode_tps": "tokens/s",
@@ -61,20 +62,30 @@ def markdown(report):
         f"Model: **{_text(report['model']['name'])}**",
         f"Target metric: {_text(report['objective'])}",
         f"Goal: {_text(report['goal'])}",
+        f"Report status: **{_text(report.get('status', 'complete'))}**",
         "",
         "## Engine and workload",
         "",
         f"- Adapter: {_text(report['engine']['adapter'])}",
+        f"- Runtime: {_text(report['engine'].get('runtime_origin') or 'Unavailable')}",
         f"- Connected source: {_text(report['engine'].get('commit') or 'Unresolved')}",
         f"- Baseline state: **{_text(baseline['status'])}**",
-        f"- Baseline ID: `{_text(baseline['id'])}`",
+        f"- Baseline ID: `{_text(baseline['id'] or 'Unavailable')}`",
         f"- Model fingerprint: `{_text(report['model'].get('fingerprint') or 'Unavailable')}`",
-        f"- Workload fingerprint: `{_text(report['workload']['digest'])}`",
-        f"- Token budget: {_text(report['workload']['max_tokens'])} generated tokens",
+        f"- Workload fingerprint: `{_text(report['workload']['digest'] or 'Unavailable')}`",
+        f"- Planned token budget: {_text(report['workload']['max_tokens'])} generated tokens",
         f"- Profile: {_text(baseline['profile'])}",
         f"- Machine: {_text(baseline['hardware'].get('chip') or baseline['hardware'].get('arch') or 'Unavailable')}",
         "",
     ]
+    if stopped_at := report.get("stopped_at"):
+        headings.extend(
+            [
+                f"Last checkpoint: {_text(stopped_at['label'])}",
+                f"Stages completed: {stopped_at['completed']} of {stopped_at['total']}.",
+                "",
+            ]
+        )
     for reference in baseline.get("artifacts", []):
         headings.append(f"- Raw measurement digest: `{_text(reference)}`")
     if baseline.get("reason"):
@@ -137,6 +148,16 @@ def markdown(report):
                 if qualifiers:
                     description += " · " + ", ".join(_text(qualifier) for qualifier in qualifiers)
             headings.append("- Source: " + description)
+        if trace := row.get("trace"):
+            if trace.get("reason"):
+                headings.append(f"- Trace: {_text(trace['reason'])}")
+            for call in trace.get("callees", []):
+                headings.append(f"- Possible call: {_anchor(call['call'])} → {_anchor(call['definition'])}")
+            for operation in trace.get("operations", []):
+                headings.append(
+                    f"- {_text(operation['operation']).capitalize()} at {_anchor(operation['anchor'])}. "
+                    f"{_text(operation['measurement'])}"
+                )
         headings.append("")
     if not inventory:
         headings.extend(["No implementation or activation claims could be grounded in this run.", ""])
@@ -158,6 +179,12 @@ def markdown(report):
         ):
             if row.get(name):
                 headings.append(f"- **{caption}**: {_value(row[name])}")
+        if design := row.get("research_design"):
+            headings.append(f"- **Profiling gate**: {_text(design['execution_gate'])}")
+        for comparison in row.get("literature_comparison", []):
+            headings.append(
+                f"- **Literature**: {_text(comparison['title'])}. {_text(comparison['applicability'] or '')}"
+            )
         headings.append("")
     if not analysis.get("hypotheses"):
         headings.extend(["No sufficiently grounded follow-up experiment was found.", ""])
@@ -183,18 +210,20 @@ def markdown(report):
     return "\n".join(headings)
 
 
-def _stage(lab, item_id, phase, message):
-    with lab.s.transaction() as db:
-        lab.s.update(db, item_id, research_stage=phase)
-        lab.s.event(db, item_id, phase, message)
+class FinishRequested(Exception):
+    """End investigation at a work boundary and render the collected findings."""
 
 
 def execute(lab, item, run, engine, model, workload, check):
-    from .science.deep_research import analyze_repository, suggest_hypotheses
+    from pathlib import Path
+
+    from .adapters.identity import installed_mlxl3_paths
+    from .science.deep_research import analyze_repository, attach_public_sources, suggest_hypotheses
     from .science.public_research import discover_sources
     from .science.snapshots import ScienceError
 
     store = lab.s
+    rid = item["id"]
     options = item["research"]
     snapshot = engine.get("snapshot")
     samples = run.get("samples") or []
@@ -205,26 +234,26 @@ def execute(lab, item, run, engine, model, workload, check):
         limits.append(
             "Connect a checkout matching this runtime to verify implementation and historical evidence."
         )
-    if run["status"] != "completed":
+    if run.get("status") != "completed":
         limits.append(
-            "The baseline ended early. Repository findings are available and hardware claims are limited."
+            "The baseline did not complete. Hardware claims require a successful reference measurement."
         )
     measurement = None
 
-    _stage(
-        lab,
-        item["id"],
-        "source_review",
-        "Reading committed source, runtime markers and previous experiments.",
-    )
     with store.connection() as db:
         if sample.get("artifact_id"):
             record = store.get(db, sample["artifact_id"], "artifacts")
             measurement = json.loads(store.artifact_bytes(record))
-        runtime_evidence = store.items(db, "evidence", run_id=run["id"])
+        runtime_evidence = store.items(db, "evidence", run_id=run["id"]) if run else []
         history = []
-        for old in store.items(db, "runs", model_id=model["id"], engine_id=engine["id"])[:30]:
-            history.extend(store.items(db, "experiments", run_id=old["id"])[:10])
+        if run:
+            for old in store.items(db, "runs", model_id=model["id"], engine_id=engine["id"])[:30]:
+                history.extend(store.items(db, "experiments", run_id=old["id"])[:10])
+        saved = (
+            store.get(db, item["research_checkpoint_id"], "research_checkpoints")
+            if item.get("research_checkpoint_id")
+            else {}
+        )
 
     hardware = run.get("manifest", {}).get("hardware") or {}
     effective = run.get("effective_config") or {}
@@ -232,9 +261,9 @@ def execute(lab, item, run, engine, model, workload, check):
     scope = {
         "adapter": engine["kind"],
         "commit": engine.get("commit"),
-        "run_id": run["id"],
-        "workload_id": workload["id"],
-        "model_id": model["id"],
+        "run_id": run.get("id"),
+        "workload_id": workload.get("id"),
+        "model_id": model.get("id"),
         "hardware_id": digest([hardware.get(key) for key in ("chip", "arch", "os_build")]),
         "metrics": run.get("metrics") or {},
         "effective_config": effective,
@@ -246,53 +275,107 @@ def execute(lab, item, run, engine, model, workload, check):
         "prompt_tokens": sample.get("prompt_tokens"),
     }
 
-    def analyze(sources=()):
+    local: dict[str, Any] = saved.get("analysis") or {}
+    public: dict[str, Any] = saved.get("public") or {"sources": [], "queries": [], "calls": 0, "errors": []}
+    provider_used = saved.get("provider_used", False)
+
+    def boundary(phase=None, label=None, work=None, *, save=False):
+        with store.transaction() as db:
+            current = store.get(db, rid, "investigations")
+            if current["status"] == "cancelled":
+                raise Problem("cancelled", "The investigation was cancelled.")
+            if save:
+                data = {"analysis": local, "public": public, "provider_used": provider_used}
+                if identifier := current.get("research_checkpoint_id"):
+                    store.update(db, identifier, **data)
+                else:
+                    checkpoint = store.add(db, "research_checkpoints", data, {"investigation": rid})
+                    store.update(db, rid, research_checkpoint_id=checkpoint["id"])
+            if phase and (save or not current.get("finish_requested_at")):
+                progress = research_progress(options, phase, label, work)
+                store.update(db, rid, research_stage=phase, research_progress=progress)
+                if current.get("research_stage") != phase or (
+                    work
+                    and (
+                        phase == "public_research"
+                        or work["completed"] % 4 == 0
+                        or work["completed"] == work["total"]
+                    )
+                ):
+                    store.event(db, rid, phase, label)
+        if current.get("finish_requested_at"):
+            raise FinishRequested
+        check(True)
+
+    def found_local(_stage, partial):
+        nonlocal local
+        progress = partial["progress"]
+        local = {key: value for key, value in partial.items() if key != "progress"}
+        boundary("source_review", progress["detail"], progress, save=True)
+
+    def found_public(_stage, partial):
+        nonlocal public
+        progress = partial["progress"]
+        public = {key: value for key, value in partial.items() if key != "progress"}
+        boundary("public_research", progress["detail"], progress, save=True)
+
+    try:
+        boundary("source_review", "Reviewing the baseline and committed engine source.")
         with store.connection() as db:
-            return analyze_repository(
+            local = analyze_repository(
                 db,
                 snapshot,
                 scope=scope,
                 measurement=measurement,
                 runtime_evidence=runtime_evidence,
                 history=history,
-                public_sources=sources,
+                depth="deep",
+                checkpoint=found_local,
             )
-
-    local = analyze()
-    public: dict[str, Any] = {"sources": [], "queries": [], "calls": 0, "errors": []}
-    if options.get("public_research"):
-        check(True)
-        _stage(lab, item["id"], "public_research", "Consulting a bounded set of primary sources.")
-        prioritized = [row["mechanism"] for row in local.get("hypotheses", []) if row.get("mechanism")]
-        if not prioritized:
-            prioritized = [row["mechanism"] for row in local.get("inventory", []) if row.get("mechanism")]
-        public = discover_sources(prioritized, enabled=True, max_calls=PUBLIC_CALLS, adapter=engine["kind"])
-        local = analyze(public["sources"])
-    provider_used = False
-    if options.get("provider_endpoint"):
-        check(True)
-        _stage(
-            lab,
-            item["id"],
-            "local_provider",
-            "Asking the approved local provider for evidence-linked hypotheses.",
-        )
-        try:
-            suggestions = suggest_hypotheses(
-                local,
-                endpoint=options["provider_endpoint"],
-                model=options["provider_model"],
+        if options.get("public_research"):
+            boundary("public_research", "Planning searches for relevant primary sources.")
+            prioritized = [
+                row["mechanism"]
+                for row in (local.get("hypotheses") or local.get("inventory") or [])
+                if row.get("mechanism")
+            ]
+            public = discover_sources(
+                prioritized,
                 enabled=True,
-                share_excerpts=options.get("share_excerpts", False),
-                max_candidates=PROVIDER_CANDIDATES,
+                max_calls=PUBLIC_CALLS,
+                adapter=engine["kind"],
+                depth="deep",
+                checkpoint=found_public,
             )
-            provider_used = True
-            if suggestions:
-                local["hypotheses"].extend(suggestions)
-            else:
-                limits.append("The local provider returned no new grounded hypothesis.")
-        except (ScienceError, ValueError, OSError) as exc:
-            limits.append(f"The local provider was unavailable: {exc}")
+        if options.get("provider_endpoint"):
+            boundary("local_provider", "Asking the local model to propose evidence-linked experiments.")
+            try:
+                suggestions = suggest_hypotheses(
+                    attach_public_sources(local, public["sources"]),
+                    endpoint=options["provider_endpoint"],
+                    model=options["provider_model"],
+                    enabled=True,
+                    share_excerpts=options.get("share_excerpts", False),
+                    max_candidates=PROVIDER_CANDIDATES,
+                )
+                provider_used = True
+                if suggestions:
+                    local["hypotheses"].extend(suggestions)
+                else:
+                    limits.append("The local provider returned no new grounded hypothesis.")
+            except (ScienceError, ValueError, OSError) as exc:
+                limits.append(f"The local provider was unavailable: {exc}")
+            boundary(save=True)
+        boundary("writing_report", "Writing the Markdown report and structured evidence.")
+    except FinishRequested:
+        pass
+    except (Problem, ScienceError, OSError) as exc:
+        with store.connection() as db:
+            current = store.get(db, rid, "investigations")
+        if not current.get("finish_requested_at") or current["status"] == "cancelled":
+            raise
+        limits.append(f"The interrupted work could not finish its current step: {exc}")
+    local = attach_public_sources(local, public["sources"])
     limits.extend(local.get("limitations") or [])
     for failure in public.get("errors", []):
         if isinstance(failure, dict):
@@ -305,7 +388,15 @@ def execute(lab, item, run, engine, model, workload, check):
     profile_name = (
         runtime_profile.get("label")
         or runtime_profile.get("source")
-        or ("MLXL3 Desktop" if runtime_profile else "Controlled baseline")
+        or ("MLXL3 Desktop" if runtime_profile else "Controlled baseline" if run else "Unavailable")
+    )
+    runtime = engine.get("runtime")
+    runtime_origin = (
+        "MLXL3 Desktop bundled executable"
+        if runtime and Path(runtime) in installed_mlxl3_paths()
+        else "Registered engine executable"
+        if runtime
+        else None
     )
     report = {
         "version": 1,
@@ -317,15 +408,18 @@ def execute(lab, item, run, engine, model, workload, check):
             "commit": engine.get("commit"),
             "tree": engine.get("tree"),
             "source_connected": bool(snapshot),
+            "runtime_origin": runtime_origin,
         },
         "model": {key: model.get(key) for key in ("name", "fingerprint", "architecture", "quantization")},
         "workload": {
-            "digest": digest([workload["prompt"], workload["seed"], workload["max_tokens"]]),
-            "max_tokens": workload["max_tokens"],
+            "digest": digest([workload["prompt"], workload["seed"], workload["max_tokens"]])
+            if workload
+            else None,
+            "max_tokens": workload.get("max_tokens", options["max_tokens"]),
         },
         "baseline": {
-            "id": run["id"],
-            "status": run["status"],
+            "id": run.get("id"),
+            "status": run.get("status", "not started"),
             "reason": run.get("reason"),
             "metrics": scope["metrics"],
             "effective_config": effective,
@@ -339,17 +433,34 @@ def execute(lab, item, run, engine, model, workload, check):
         "provider_used": provider_used,
         "limitations": list(dict.fromkeys(limits)),
     }
-    check(True)
-    _stage(lab, item["id"], "writing_report", "Saving the Markdown report and structured evidence.")
     with store.transaction() as db:
-        current = store.get(db, item["id"], "investigations")
+        current = store.get(db, rid, "investigations")
         if current["status"] == "cancelled":
             raise Problem("cancelled", "The investigation was cancelled.")
-        text = store.artifact(db, markdown(report).encode(), "optimization-report.md", item["id"])
-        document = store.artifact(db, report, "optimization-report.json", item["id"])
+        partial = bool(current.get("finish_requested_at"))
+        report_status = "partial" if partial else "complete"
+        label = "Stopped by user. Partial report ready." if partial else "Optimization report ready."
+        report["status"] = report_status
+        progress = current.get("research_progress") or research_progress(
+            options, "preparing", "Preparation"
+        )
+        if partial:
+            report["stopped_at"] = progress
+            report["limitations"].append(
+                "The user stopped the investigation. This report covers the work completed by that checkpoint."
+            )
+        else:
+            progress = research_progress(options, "report_ready", label)
+        text = store.artifact(db, markdown(report).encode(), "optimization-report.md", rid)
+        document = store.artifact(db, report, "optimization-report.json", rid)
         store.update(
             db,
-            item["id"],
+            rid,
+            status="stopped" if partial else "completed",
+            reason=label,
+            research_stage="report_ready",
+            research_progress=progress,
+            report_status=report_status,
             report_id=text["id"],
             research_data_id=document["id"],
             research_summary={
@@ -358,7 +469,7 @@ def execute(lab, item, run, engine, model, workload, check):
                 "source_count": len(public["sources"]),
                 "commit": engine.get("commit"),
                 "profile": profile_name,
-                "baseline_status": run["status"],
+                "baseline_status": report["baseline"]["status"],
                 "baseline_reason": run.get("reason"),
                 "provider_used": provider_used,
                 "top_hypotheses": [
@@ -368,4 +479,5 @@ def execute(lab, item, run, engine, model, workload, check):
                 "limitations": report["limitations"][:8],
             },
         )
-        store.event(db, item["id"], "report_ready", "The optimization report is ready.")
+        store.event(db, rid, "report_ready", label)
+    return report_status

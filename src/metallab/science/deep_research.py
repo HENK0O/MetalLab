@@ -6,12 +6,13 @@ import hashlib
 import json
 import math
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from . import connectors
+from . import connectors, revision_study
 from .evidence import index_snapshot, runtime_inventory
 from .planner import fingerprint
 from .snapshots import ScienceError, _owned, git
@@ -662,9 +663,20 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
 
 
 def analyze_repository(
-    db, snapshot, *, scope, measurement=None, runtime_evidence=(), history=(), public_sources=()
+    db,
+    snapshot,
+    *,
+    scope,
+    measurement=None,
+    runtime_evidence=(),
+    history=(),
+    public_sources=(),
+    depth="standard",
+    checkpoint=None,
 ):
     """Build a bounded report without writing to an engine or executing proposals."""
+    if depth not in {"standard", "deep"}:
+        raise ScienceError("Choose standard or deep research.")
     # The operator's free-text goal stays local. Only matched topic keys can
     # affect public research queries, and provider inputs omit the goal.
     goal = _text(scope.get("goal"), 600)
@@ -703,11 +715,59 @@ def analyze_repository(
     )
 
     coverage = {"indexed_files": 0, "tracked_files": 0, "journal": "unavailable"}
+    public = [
+        s for s in public_sources if isinstance(s, dict) and s.get("id") and s.get("mechanism") in PATTERNS
+    ]
+    inventory: list[dict] = []
+    hypotheses: list[dict] = []
+    limitations = [
+        "Source presence, tests and historical reports do not establish activity on the selected run.",
+        "Hypotheses are reviewable experiments. A paired local comparison is required to measure a gain.",
+    ]
+    if not snapshot:
+        limitations.append(
+            "Attach the checkout containing the measured revision to inspect implementation paths."
+        )
+    if not sample:
+        limitations.append(
+            "No raw measurement artifact was joined. Runtime attribution is limited to supplied run-scoped observations."
+        )
+    report = {
+        "version": 1,
+        "depth": depth,
+        "commit": scope.get("commit"),
+        "scope": _signature_scope(scope),
+        "coverage": coverage,
+        "diagnosis": diagnosis,
+        "inventory": inventory,
+        "hypotheses": hypotheses,
+        "public_sources": public,
+        "limitations": limitations,
+    }
+    total = 3 + len(REGIONS) * (2 if depth == "deep" else 1)
+    completed = 0
+
+    def emit(stage, detail):
+        nonlocal completed
+        completed += 1
+        report["progress"] = {"stage": stage, "completed": completed, "total": total, "detail": detail}
+        if checkpoint is not None:
+            checkpoint(stage, deepcopy(report))
+
+    emit("baseline_attribution", diagnosis["reason"])
     journal = {}
+    texts = {}
     if snapshot:
-        coverage = dict(index_snapshot(db, snapshot))
+        coverage.update(index_snapshot(db, snapshot))
         journal, supplement = _journal(snapshot)
         coverage.update(supplement)
+        if depth == "deep":
+            texts, study_coverage = revision_study.read_revision(snapshot, scope)
+            coverage["revision_study"] = study_coverage
+    emit(
+        "revision_index",
+        f"Located {coverage['indexed_files']} indexed files and verified {len(texts)} source and test files for tracing.",
+    )
     persisted = list(runtime_evidence)
     if sample and scope.get("artifact_sha256") and scope.get("run_id") and scope.get("workload_id"):
         persisted.extend(
@@ -728,11 +788,6 @@ def analyze_repository(
         if not isinstance(decision, dict):
             decision = {}
         priors.append({**nested, **item, "verdict": decision.get("verdict", item.get("verdict"))})
-    public = [
-        s for s in public_sources if isinstance(s, dict) and s.get("id") and s.get("mechanism") in PATTERNS
-    ]
-    inventory = []
-    hypotheses = []
     for region in REGIONS:
         anchors = []
         if snapshot:
@@ -787,7 +842,7 @@ def analyze_repository(
             if implementation
             else "evidence gap"
         )
-        entry = {
+        entry: dict = {
             "mechanism": region.key,
             "name": region.name,
             "phase": region.phase,
@@ -807,30 +862,201 @@ def analyze_repository(
         candidate = _candidate(region, entry, scope, diagnosis, priors, public)
         if candidate:
             hypotheses.append(candidate)
+        emit(
+            "inventory." + region.key,
+            f"{region.name}: {len(anchors)} source and historical anchors, {len(observations)} run observations.",
+        )
+    if depth == "deep":
+        candidates = {h["mechanism"]: h for h in hypotheses}
+        alternatives: list[dict] = []
+        for region, entry in zip(REGIONS, inventory, strict=True):
+
+            def score(path, symbol, line, current=region):
+                return _source_score(path, symbol, line, scope, current)
+
+            def make_anchor(doc, line, role):
+                ident = fingerprint([snapshot["commit"], doc.blob, doc.path, line, role])[:32]
+                return _anchor(
+                    ident,
+                    snapshot,
+                    snapshot["commit"],
+                    doc.blob,
+                    doc.path,
+                    doc.owner(line),
+                    line,
+                    doc.lines[line - 1],
+                    role,
+                )
+
+            extra_anchors, matches = revision_study.locate_implementations(
+                texts, PATTERNS[region.key], make_anchor, score
+            )
+            locations = {(a["path"], a["line_start"]) for a in entry["anchors"]}
+            entry["anchors"].extend(
+                a for a in extra_anchors if (a["path"], a["line_start"]) not in locations
+            )
+            target = next((a for a in entry["anchors"] if a["kind"] == "implementation"), None)
+            if target:
+                if entry["implementation"] == "unverified":
+                    entry["implementation"] = "source located"
+                    if entry["status"] == "evidence gap":
+                        entry["status"] = "source located"
+                study = revision_study.cross_reference(texts, target, make_anchor, score)
+                study["candidate_source_matches"] = matches
+                study["historical_counterevidence"] = [
+                    a["id"] for a in entry["anchors"] if a["kind"] == "historical negative"
+                ]
+                study["runtime_evidence_ids"] = [o["id"] for o in entry["observations"]]
+                entry["trace"] = study
+                anchors = [*study["callers"], *study["tests"], *(o["anchor"] for o in study["operations"])]
+                if study.get("definition"):
+                    anchors.append(study["definition"])
+                for edge in study["callees"]:
+                    anchors.extend([edge["call"], edge["definition"]])
+                existing = {a["id"] for a in entry["anchors"]}
+                for anchor in anchors:
+                    if anchor["id"] not in existing:
+                        entry["anchors"].append(anchor)
+                        existing.add(anchor["id"])
+                hypothesis = candidates.get(region.key)
+                if hypothesis is None:
+                    hypothesis = _candidate(region, entry, scope, diagnosis, priors, public)
+                    if hypothesis:
+                        hypotheses.append(hypothesis)
+                if hypothesis:
+                    _apply_trace(hypothesis, entry, study)
+                    alternative = _site_experiment(hypothesis, entry, study, priors)
+                    if alternative:
+                        alternatives.append(alternative)
+                detail = f"{entry['name']}: {len(study['callers'])} incoming call sites, {len(study['tests'])} test references and {len(study['operations'])} concrete operation classes."
+            else:
+                entry["trace"] = {
+                    "target_id": None,
+                    "candidate_source_matches": matches,
+                    "reason": "No eligible definition was located in the bounded revision corpus.",
+                }
+                detail = entry["name"] + ": no eligible implementation found in the revision sample."
+            emit("trace." + region.key, detail)
+        alternatives.sort(key=lambda row: (-row["rank_score"], row["signature"]))
+        retained: set[tuple[str, int]] = set()
+        for alternative in alternatives:
+            site = (alternative["target"]["blob"], alternative["target"]["line_start"])
+            if site not in retained and len(retained) < 3:
+                hypotheses.append(alternative)
+                retained.add(site)
+
     hypotheses.sort(key=lambda h: (-h["rank_score"], h["mechanism"]))
-    limitations = [
-        "Source presence, tests and historical reports do not establish activity on the selected run.",
-        "Hypotheses are reviewable experiments. A paired local comparison is required to measure a gain.",
-    ]
-    if not snapshot:
-        limitations.append(
-            "Attach the checkout containing the measured revision to inspect implementation paths."
-        )
-    if not sample:
-        limitations.append(
-            "No raw measurement artifact was joined. Runtime attribution is limited to supplied run-scoped observations."
-        )
-    return {
-        "version": 1,
-        "commit": scope.get("commit"),
-        "scope": _signature_scope(scope),
-        "coverage": coverage,
-        "diagnosis": diagnosis,
-        "inventory": inventory,
-        "hypotheses": hypotheses,
-        "public_sources": public,
-        "limitations": limitations,
+    emit("synthesis", f"Ranked {len(hypotheses)} experiments using revision, workload and counterevidence.")
+    return report
+
+
+def _apply_trace(hypothesis, entry, study):
+    hypothesis["evidence_ids"] = list(
+        dict.fromkeys([*hypothesis["evidence_ids"], *(a["id"] for a in entry["anchors"])])
+    )
+    site = next(iter(study["operations"]), None)
+    if not site:
+        return
+    anchor = site["anchor"]
+    target = hypothesis["target"]
+    experiment = {
+        "site_id": anchor["id"],
+        "operation": site["operation"],
+        "capture": site["measurement"],
+        "caller_ids": [c["id"] for c in study["callers"]],
+        "test_ids": [c["id"] for c in study["tests"]],
+        "counterevidence_ids": study["historical_counterevidence"],
+        "execution_gate": f"Attribute the selected run to {target['path']}:{target['line_start']} and measure the operation before changing it.",
     }
+    hypothesis["research_design"] = experiment
+    hypothesis["validation"] = (
+        f"{anchor['path']}:{anchor['line_start']} — {site['measurement']} " + hypothesis["validation"]
+    )
+    hypothesis["rank_score"] += int(bool(study["callers"])) + int(bool(study["tests"]))
+
+
+def _site_experiment(parent, entry, trace, priors):
+    """Offer a targeted causal alternative only at a callable, reviewable operation."""
+    if not trace.get("definition") or parent["status"] != "review only" or not trace["operations"]:
+        return None
+    if not (trace["callers"] or trace["tests"] or entry["activation"] == "active"):
+        return None
+    for site in trace["operations"]:
+        anchor = site["anchor"]
+        if abs(anchor["line_start"] - parent["target"]["line_start"]) > 36:
+            continue
+        line = anchor["excerpt"]
+        if re.search(r"\b(?:with_capacity|empty|zeros)\s*\(", line):
+            title = "Reuse shape-stable scratch storage"
+            change = "If repeated calls allocate the same temporary shape, retain scratch capacity per request. Keep allocation on growth and preserve aliasing and ownership boundaries."
+            falsifier = "No repeated allocation at this site, changing shapes, overlapping lifetimes or higher peak memory rejects scratch reuse."
+        elif re.search(r"\b(?:to_vec|copy_from_slice|memcpy|contiguous)\s*\(", line):
+            title = "Avoid a repeated buffer materialization"
+            change = "After measuring repeated copies, test a borrowed view for the contiguous, read-only case and keep the materializing fallback."
+            falsifier = "A required layout conversion, writable consumer or longer source lifetime defeats the borrowed view."
+        elif re.search(r"\b(?:async_eval|eval)\s*\(", line):
+            title = "Test the placement of a device evaluation"
+            change = "Measure graph materializations at this exact call. If the next consumer is independent, move this evaluation to its first required dependency and compare the resulting command stream."
+            falsifier = "A required host dependency, unchanged dispatch count, increased live memory or different generated tokens rejects the scheduling change."
+        elif site["operation"] == "host wait or scalar read":
+            title = "Isolate a host synchronization boundary"
+            change = "Trace the scalar consumer. If independent device work exists before the value is needed, submit that work first and retain the wait at the first dependent use."
+            falsifier = "The scalar immediately determines the next token or device dispatch, or shifting the wait leaves end-to-end decode unchanged."
+        else:
+            continue
+        break
+    else:
+        return None
+    signature = fingerprint([parent["signature"], "traced intervention v1", anchor["id"], change])
+    prior = next((p for p in priors if p.get("signature") == signature), None)
+    return {
+        **parent,
+        "signature": signature,
+        "title": f"{title} in {anchor['symbol']}",
+        "target": anchor,
+        "research_design": {
+            **parent["research_design"],
+            "site_id": anchor["id"],
+            "operation": site["operation"],
+            "capture": site["measurement"],
+        },
+        "reason": f"The pinned implementation contains a {site['operation']} at {anchor['path']}:{anchor['line_start']}. Its contribution to latency is unmeasured.",
+        "rationale": f"Inspect the operation `{line}` alongside its enclosing definition, lexical call sites and recorded activation.",
+        "experiment": change,
+        "operation": line,
+        "comparison": {**parent["comparison"], "candidate": change},
+        "validation": site["measurement"]
+        + " Compare control and candidate on the same request and a held-out workload at neighboring shapes.",
+        "falsifier": falsifier,
+        "status": "previously evaluated" if prior else "review only",
+        "rank_score": parent["rank_score"] + (1 if not prior else -20),
+        "novelty": "Previously evaluated in the available records."
+        if prior
+        else "New operation-specific signature in the inspected experiment history.",
+        "provenance": "Pinned function body, exact operation and scoped baseline",
+    }
+
+
+def attach_public_sources(report, sources):
+    """Join retrieved ideas to the finished local analysis without rescanning the revision."""
+    public = [r for r in sources if isinstance(r, dict) and r.get("id") and r.get("mechanism") in PATTERNS]
+    analysis = {**report, "public_sources": public, "hypotheses": []}
+    for row in report.get("hypotheses", []):
+        matched = [s for s in public if row["mechanism"] in s.get("mechanisms", [s["mechanism"]])]
+        updated = {**row, "source_ids": [s["id"] for s in matched[:6]]}
+        if matched:
+            updated["literature_comparison"] = [
+                {
+                    "source_id": s["id"],
+                    "title": s.get("title"),
+                    "applicability": s.get("applicability"),
+                    "section": s.get("section"),
+                    "local_target_id": row.get("target", {}).get("id"),
+                }
+                for s in matched[:6]
+            ]
+        analysis["hypotheses"].append(updated)
+    return analysis
 
 
 def suggest_hypotheses(report, *, endpoint, model, enabled=False, share_excerpts=False, max_candidates=3):

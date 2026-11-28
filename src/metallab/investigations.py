@@ -3,10 +3,31 @@
 from pathlib import Path
 
 from .contracts import EngineInput, WorkloadInput
-from .store import Problem
+from .store import Problem, now
 
 ACTIVE = {"queued", "preparing", "benchmarking", "analyzing", "experimenting"}
 WORKING = {"queued", "running", "preparing", "validating"}
+
+
+def research_progress(options, phase, label, work=None):
+    stages = ["preparing", "benchmarking", "source_review"]
+    if options.get("public_research"):
+        stages.append("public_research")
+    if options.get("provider_endpoint"):
+        stages.append("local_provider")
+    stages.append("writing_report")
+    completed = (
+        len(stages)
+        if phase == "report_ready"
+        else stages.index(phase) + int(bool(work and work["completed"] == work["total"]))
+    )
+    return {
+        "phase": phase,
+        "label": label,
+        "completed": completed,
+        "total": len(stages),
+        **({"work": work} if work else {}),
+    }
 
 
 def registered_engine(store, db, kind, engine_id=None):
@@ -92,7 +113,14 @@ def queue(lab, db, params):
             "engine_id": engine["id"] if engine else None,
             "status": "queued",
             "findings": [],
-            **({"research": research} if research is not None else {}),
+            **(
+                {
+                    "research": research,
+                    "research_progress": research_progress(research, "preparing", "Waiting to start."),
+                }
+                if research is not None
+                else {}
+            ),
         },
         {"engine": engine["id"]} if engine else None,
     )
@@ -181,6 +209,8 @@ def prepare(lab, item, check):
         job = lab.s.get(db, current["job_id"], "jobs")
         if current["status"] != "preparing" or job.get("cancel_requested"):
             raise Problem("cancelled", "Cancelled before the baseline started.")
+        if current.get("finish_requested_at"):
+            raise Problem("finish_research", "Stopped before the baseline started.")
         lab.ensure_real(db)
         if engine is None:
             engine = lab.save_engine(db, prepared_engine)
@@ -206,18 +236,51 @@ def prepare(lab, item, check):
             status="benchmarking",
             run_id=baseline["run_id"],
             baseline_job_id=baseline["id"],
+            **(
+                {
+                    "research_progress": research_progress(
+                        research, "benchmarking", "Waiting for the local engine."
+                    )
+                }
+                if research is not None
+                else {}
+            ),
         )
         lab.s.event(db, item["id"], "benchmarking", "Queued the reference measurement.")
 
 
 def cancel(lab, db, rid):
     item = lab.s.get(db, rid, "investigations")
-    if item["status"] not in ACTIVE:
+    if item["status"] not in ACTIVE or item.get("report_id"):
         return item
     for field in ("job_id", "baseline_job_id", "experiment_job_id", "analysis_job_id"):
         if item.get(field):
             lab.cancel(db, item[field])
     return lab.end(db, item, "cancelled", "Optimization check cancelled.")
+
+
+def queue_research(lab, db, item):
+    job = lab.job(db, "optimization_research", item["id"])
+    lab.s.event(db, item["id"], "analyzing", "Queued research for the optimization report.")
+    return lab.s.update(db, item["id"], status="analyzing", analysis_job_id=job["id"])
+
+
+def finish(lab, db, rid):
+    item = lab.s.get(db, rid, "investigations")
+    if item.get("research") is None:
+        raise Problem("research_required", "Only optimization research can save a partial report.", 409)
+    if item["status"] not in ACTIVE or item.get("finish_requested_at") or item.get("report_id"):
+        return item
+    item = lab.s.update(db, rid, finish_requested_at=now())
+    lab.s.event(db, rid, "finish_requested", "Stop requested. Findings so far will be saved.")
+    if item["status"] == "queued":
+        job = lab.s.get(db, item["job_id"], "jobs")
+        if job["status"] == "queued":
+            lab.end(db, job, "cancelled", "Stopped before preparation started.")
+            return queue_research(lab, db, item)
+    elif item["status"] == "benchmarking":
+        lab.cancel(db, item["baseline_job_id"])
+    return item
 
 
 def findings_for(store, db, item, run):
@@ -287,24 +350,9 @@ def advance(lab):
             if child["status"] in WORKING:
                 continue
             if item.get("research") is not None and item["status"] == "benchmarking":
-                lab.s.update(
-                    db,
-                    rid,
-                    status="analyzing",
-                    **(
-                        {"findings": findings_for(lab.s, db, item, run)}
-                        if run["status"] == "completed"
-                        else {}
-                    ),
-                )
-                job = lab.job(db, "optimization_research", rid)
-                lab.s.update(db, rid, analysis_job_id=job["id"])
-                lab.s.event(
-                    db,
-                    rid,
-                    "analyzing",
-                    "Reviewing connected source, measured behavior and relevant optimization evidence.",
-                )
+                if run["status"] == "completed":
+                    lab.s.update(db, rid, findings=findings_for(lab.s, db, item, run))
+                queue_research(lab, db, item)
                 continue
             if child["status"] != "completed":
                 lab.end(db, item, child["status"], child.get("reason") or "Measurement ended early.")

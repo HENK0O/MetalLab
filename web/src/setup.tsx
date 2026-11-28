@@ -1,16 +1,26 @@
-import { useState } from "react";
+import { RecoveryInventory } from "./maintenance";
+import { useEffect, useState } from "react";
 import { Check, FlaskConical, FolderGit2 } from "lucide-react";
 import {
   ActionForm,
   DataTable,
   Details,
   Empty,
+  Failure,
   Heading,
   Properties,
   Section,
 } from "./components";
-import { link, readable, string, submit, title } from "./api";
-import type { Entry, ObjectData, ViewProps } from "./api";
+import {
+  errorText,
+  link,
+  readable,
+  request,
+  string,
+  submit,
+  title,
+} from "./api";
+import type { Entry, ObjectData, Refresh, ViewProps } from "./api";
 
 function Registry({ rows, label }: { rows: Entry[]; label: string }) {
   return rows.length ? (
@@ -37,13 +47,189 @@ function Registry({ rows, label }: { rows: Entry[]; label: string }) {
     />
   ) : null;
 }
+type WorkloadPreset = {
+  name: string;
+  suite_version: number;
+  prompt: string;
+  held_out_prompt: string;
+  seed: number;
+  max_tokens: number;
+};
+function WorkloadForm({
+  models,
+  refresh,
+}: {
+  models: Entry[];
+  refresh: Refresh;
+}) {
+  const [model, setModel] = useState(""),
+    [presets, setPresets] = useState<WorkloadPreset[]>([]),
+    [error, setError] = useState("");
+  const [baseModel, setBaseModel] = useState("");
+  const [base, setBase] = useState<WorkloadPreset>(),
+    [draft, setDraft] = useState({
+      name: "",
+      prompt: "",
+      held_out_prompt: "List the first three prime numbers.",
+      max_tokens: "32",
+      seed: "0",
+    });
+  useEffect(() => {
+    const controller = new AbortController();
+    setPresets([]);
+    setError("");
+    const query = model ? "?" + new URLSearchParams({ model_id: model }) : "";
+    request<{ items: WorkloadPreset[] }>("/workload-presets" + query, {
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!controller.signal.aborted) setPresets(response.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(errorText(e));
+      });
+    return () => controller.abort();
+  }, [model]);
+  function choose(name: string) {
+    const preset = presets.find((p) => p.name === name);
+    setBase(preset);
+    setBaseModel(model);
+    if (preset)
+      setDraft({
+        ...preset,
+        max_tokens: String(preset.max_tokens),
+        seed: String(preset.seed),
+      });
+  }
+  function field(key: keyof typeof draft) {
+    return {
+      name: key,
+      value: draft[key],
+      onChange: (
+        event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+      ) => setDraft({ ...draft, [key]: event.target.value }),
+    };
+  }
+  return (
+    <ActionForm
+      button="Create workload"
+      success="Workload created"
+      onRun={async (d, key) => {
+        await submit(
+          "/workloads",
+          {
+            name: d.get("name"),
+            prompt: d.get("prompt"),
+            held_out_prompt: d.get("held_out_prompt"),
+            max_tokens: Number(d.get("max_tokens")),
+            seed: Number(d.get("seed")),
+            ...(base
+              ? { preset: base.name, suite_version: base.suite_version }
+              : {}),
+          },
+          key,
+        );
+        await refresh();
+      }}
+    >
+      <div className="fields">
+        <label>
+          Model for preset sizing
+          <select value={model} onChange={(e) => setModel(e.target.value)}>
+            <option value="">Default context size</option>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {title(m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Starting preset
+          <select
+            value={base?.name ?? ""}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">Manual workload</option>
+            {base && !presets.some((p) => p.name === base.name) && (
+              <option value={base.name}>
+                {readable(base.name)} · v{base.suite_version}
+              </option>
+            )}
+            {presets.map((p) => (
+              <option key={p.name} value={p.name}>
+                {readable(p.name)} · v{p.suite_version}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {base &&
+        baseModel !== model &&
+        presets.some((p) => p.name === base.name) && (
+          <div className="form-footer">
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => choose(base.name)}
+            >
+              Replace fields with resized preset
+            </button>
+          </div>
+        )}
+      {error && <Failure message={error} />}
+      <label>
+        Name
+        <input
+          {...field("name")}
+          required
+          maxLength={100}
+          placeholder="Short greedy decode"
+        />
+      </label>
+      <label>
+        Prompt
+        <textarea {...field("prompt")} required rows={4} maxLength={131072} />
+      </label>
+      <label>
+        Held-out prompt
+        <textarea
+          {...field("held_out_prompt")}
+          required
+          rows={2}
+          maxLength={131072}
+        />
+      </label>
+      <div className="fields">
+        <label>
+          Maximum output tokens
+          <input
+            {...field("max_tokens")}
+            type="number"
+            min="1"
+            max="4096"
+            required
+          />
+        </label>
+        <label>
+          Seed
+          <input
+            {...field("seed")}
+            type="number"
+            min="0"
+            max="2147483647"
+            required
+          />
+        </label>
+      </div>
+    </ActionForm>
+  );
+}
 export function Setup({ workspace: w, refresh }: ViewProps) {
   const [tab, setTab] = useState("Engine");
   const totals = [w.engines.length, w.models.length, w.workloads.length];
   const fields = async (route: string, data: FormData, key: string) => {
     const body: ObjectData = Object.fromEntries(data);
-    for (const k of ["max_tokens", "seed"])
-      if (k in body) body[k] = Number(body[k]);
     if (!body.executable) delete body.executable;
     await submit(route, body, key);
     await refresh();
@@ -138,59 +324,7 @@ export function Setup({ workspace: w, refresh }: ViewProps) {
           title="Generation workload"
           detail="Use a fixed prompt, output limit, and seed for reproducible comparisons."
         >
-          <ActionForm
-            button="Create workload"
-            success="Workload created"
-            onRun={(d, k) => fields("/workloads", d, k)}
-          >
-            <label>
-              Name
-              <input
-                name="name"
-                required
-                maxLength={100}
-                placeholder="Short greedy decode"
-              />
-            </label>
-            <label>
-              Prompt
-              <textarea name="prompt" required rows={4} maxLength={131072} />
-            </label>
-            <label>
-              Held-out prompt
-              <textarea
-                name="held_out_prompt"
-                required
-                rows={2}
-                maxLength={131072}
-                defaultValue="List the first three prime numbers."
-              />
-            </label>
-            <div className="fields">
-              <label>
-                Maximum output tokens
-                <input
-                  name="max_tokens"
-                  type="number"
-                  min="1"
-                  max="4096"
-                  defaultValue={32}
-                  required
-                />
-              </label>
-              <label>
-                Seed
-                <input
-                  name="seed"
-                  max="2147483647"
-                  type="number"
-                  min="0"
-                  defaultValue="0"
-                  required
-                />
-              </label>
-            </div>
-          </ActionForm>
+          <WorkloadForm models={w.models} refresh={refresh} />
           <Registry rows={w.workloads} label="Registered workloads" />
         </Section>
       )}
@@ -261,6 +395,7 @@ export function Settings({ workspace: w }: ViewProps) {
           </Empty>
         )}
       </Section>
+      <RecoveryInventory />
       <Section title="Diagnostics">
         <p className="padded">
           Inspect local requirements from the terminal with{" "}

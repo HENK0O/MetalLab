@@ -31,20 +31,36 @@ UNITS = {
 }
 
 
+PRESETS = ("small", "medium", "long", "stress", "sustained", "repeated-prefix")
+
+
 def preset_workload(name: str, context_limit=4096) -> dict:
+    limit = min(16384, max(16, context_limit or 4096))
     sizes = {
         "small": (1, 16),
         "medium": (16, 64),
         "long": (128, 128),
-        "stress": (max(1, (min(context_limit, 16384) - 64) // 10), 32),
+        "stress": (max(1, (limit - 64) // 7), 32),
+        "sustained": (1, 256),
+        "repeated-prefix": (16, 32),
     }
     if name not in sizes:
-        raise AdapterError("invalid_workload", "Choose small, medium, long, or stress.")
-    repetitions, max_tokens = sizes[name]
+        raise AdapterError("invalid_workload", "Select a versioned text workload preset.")
+    repetitions, requested = sizes[name]
+    max_tokens = min(requested, max(1, limit // 3))
+    repeats = min(repetitions, max(1, (limit - max_tokens - 12) // 7))
+    prefix = "Repeat the number two. " * repeats
+    prompt = prefix if name != "repeated-prefix" else prefix + "Which number appeared?"
+    held_out = (
+        prefix + "How many distinct numbers appeared?"
+        if name == "repeated-prefix"
+        else "List the first three prime numbers."
+    )
     return {
         "name": name,
         "suite_version": 1,
-        "prompt": "Repeat the number two. " * repetitions,
+        "prompt": prompt,
+        "held_out_prompt": held_out,
         "max_tokens": max_tokens,
         "seed": 0,
     }

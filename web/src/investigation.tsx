@@ -1,3 +1,4 @@
+import { CandidateCleanup } from "./maintenance";
 import { useEffect, useState } from "react";
 import {
   BookOpenText,
@@ -414,6 +415,11 @@ export function Experiments({ workspace: w, refresh, selected }: ViewProps) {
     "experiments",
     recent(w.experiments, selected),
   );
+  const worktreeRemoved =
+    Boolean(ex?.worktree_removed) ||
+    list(ex?.events)
+      .map(object)
+      .some((e) => e.state === "cleanup");
   const decision = object(ex?.decision),
     verdict = string(decision.verdict ?? ex?.decision);
   const runs = w.runs.filter((r) => !r.status || r.status === "completed");
@@ -566,7 +572,7 @@ export function Experiments({ workspace: w, refresh, selected }: ViewProps) {
               Download patch
             </a>
           )}
-          {ex.patch && ex.status === "awaiting_approval" ? (
+          {ex.patch && !worktreeRemoved && ex.status === "awaiting_approval" ? (
             <WorkerApproval
               experiment={ex}
               worker={object(w.capabilities.worker)}
@@ -584,6 +590,14 @@ export function Experiments({ workspace: w, refresh, selected }: ViewProps) {
           <Details label="Experiment event log" value={ex.events ?? []} />
           <Details label="Paired samples" value={ex.pairs ?? []} />
           <Details label="Frozen experiment plan" value={ex.plan ?? ex} />
+          {Boolean(ex.patch) && (
+            <CandidateCleanup
+              key={ex.id}
+              experiment={ex}
+              removed={worktreeRemoved}
+              refresh={refresh}
+            />
+          )}
         </Section>
       )}
       {w.hypotheses.length > 0 && (
@@ -746,6 +760,102 @@ function Comparison({ decision }: { decision: ObjectData }) {
     </div>
   ) : null;
 }
+function ResearchOptions() {
+  const [review, setReview] = useState(false),
+    [endpoint, setEndpoint] = useState(""),
+    [model, setModel] = useState(""),
+    [share, setShare] = useState(false);
+  let localEndpoint = false;
+  try {
+    const url = new URL(endpoint);
+    localEndpoint =
+      url.protocol === "http:" &&
+      ((url.hostname.startsWith("127.") &&
+        url.hostname.split(".").length === 4 &&
+        url.hostname
+          .split(".")
+          .every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255)) ||
+        url.hostname === "[::1]") &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      ["/", "/v1", "/v1/"].includes(url.pathname);
+  } catch {
+    /* An empty or incomplete endpoint keeps excerpt sharing disabled. */
+  }
+  const canShare = review && localEndpoint && !!model.trim();
+  return (
+    <details className="plan-options">
+      <summary>Advanced options</summary>
+      <p className="note">
+        Entering a URL authorizes one request for this session. Leave the URLs
+        empty for offline research.
+      </p>
+      <label>
+        Public reference URL
+        <input name="public_url" type="url" placeholder="https://…" />
+      </label>
+      <div className="fields">
+        <label>
+          Local model endpoint
+          <input
+            name="provider_endpoint"
+            type="url"
+            placeholder="http://127.0.0.1:…"
+            value={endpoint}
+            required={!!model.trim()}
+            onChange={(e) => {
+              setEndpoint(e.target.value);
+              setShare(false);
+            }}
+          />
+        </label>
+        <label>
+          Provider model identifier
+          <input
+            name="provider_model"
+            value={model}
+            required={!!endpoint.trim()}
+            onChange={(e) => {
+              setModel(e.target.value);
+              setShare(false);
+            }}
+          />
+        </label>
+      </div>
+      <label className="check-option">
+        <input
+          type="checkbox"
+          name="review_source"
+          checked={review}
+          onChange={(e) => {
+            setReview(e.target.checked);
+            setShare(false);
+          }}
+        />
+        Reserve up to one candidate attempt for a source patch to review.
+      </label>
+      <label className="check-option">
+        <input
+          type="checkbox"
+          name="share_source_excerpt"
+          disabled={!canShare}
+          checked={share}
+          onChange={(e) => setShare(e.target.checked)}
+        />
+        Allow the local model to read up to five source lines to draft that
+        patch.
+      </label>
+      {!canShare && (
+        <p className="note">
+          Source sharing requires source review, a local endpoint, and a model
+          identifier.
+        </p>
+      )}
+    </details>
+  );
+}
 export function Research({ workspace: w, refresh, selected }: ViewProps) {
   const [form, setForm] = useState(false);
   const { data: s, error } = useDetail(
@@ -788,6 +898,8 @@ export function Research({ workspace: w, refresh, selected }: ViewProps) {
                   max_failures: Number(d.get("max_failures")),
                   artifact_budget_bytes: Number(d.get("artifact_kib")) * 1024,
                   stop_on_target: d.get("stop_on_target") === "yes",
+                  review_source: d.has("review_source"),
+                  share_source_excerpt: d.has("share_source_excerpt"),
                   wall_seconds: Number(d.get("minutes")) * 60,
                   ...plan(d),
                   ...(d.get("public_url")
@@ -881,34 +993,7 @@ export function Research({ workspace: w, refresh, selected }: ViewProps) {
                 </label>
               </div>
             </details>
-            <details className="plan-options">
-              <summary>Optional research inputs</summary>
-              <p className="note">
-                Entering a URL authorizes one request for this session. Leave
-                these fields empty for offline research.
-              </p>
-              <label>
-                Public reference URL
-                <input name="public_url" type="url" placeholder="https://…" />
-              </label>
-              <div className="fields">
-                <label>
-                  Local model endpoint
-                  <input
-                    name="provider_endpoint"
-                    type="url"
-                    placeholder="http://127.0.0.1:…"
-                  />
-                </label>
-                <label>
-                  Provider model identifier
-                  <input name="provider_model" />
-                </label>
-              </div>
-            </details>
-            <p className="note">
-              Configuration recipes · One measurement worker
-            </p>
+            <ResearchOptions />
             {!runs.length && (
               <p className="note">
                 <a href={link("Runs")}>Complete a baseline</a> to start
@@ -944,7 +1029,12 @@ export function Research({ workspace: w, refresh, selected }: ViewProps) {
                 max_memory_increase_pct: s.max_memory_increase_pct,
                 artifact_budget_bytes: s.artifact_budget_bytes,
                 used_bytes: s.consumed_bytes,
-                allowed_candidates: s.allowed_types,
+                allowed_candidates: list(s.allowed_types)
+                  .filter((type): type is string => typeof type === "string")
+                  .map(readable)
+                  .join(", "),
+                source_review: Boolean(s.review_source),
+                share_source_excerpt: Boolean(s.share_source_excerpt),
                 public_calls: s.public_calls,
                 provider_calls: s.provider_calls,
                 public_retrieval: Boolean(s.public_url),

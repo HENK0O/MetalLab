@@ -185,6 +185,16 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
     def model(req: Request, data: c.ModelInput):
         return submission(req, data, lab.model)
 
+    @app.get(prefix + "/workload-presets")
+    def presets(model_id: str | None = None):
+        from .adapters import PRESETS, preset_workload
+
+        limit = 4096
+        if model_id:
+            with store.connection() as db:
+                limit = store.get(db, model_id, "models").get("context_limit") or limit
+        return {"items": [preset_workload(name, limit) for name in PRESETS]}
+
     @app.post(prefix + "/workloads")
     def workload(req: Request, data: c.WorkloadInput):
         return submission(req, data, lambda db, body: store.add(db, "workloads", body))
@@ -221,6 +231,10 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             obj = store.get(db, rid, "experiments")
             if not obj.get("patch") or obj["status"] not in ("awaiting_approval", "worker_unavailable"):
                 raise Problem("not_pending", "Select a source proposal awaiting approval.", 409)
+            if obj.get("worktree_removed"):
+                raise Problem(
+                    "worktree_removed", "Create a new proposal to execute this archived patch.", 409
+                )
             cap = worker_capability()
             if not cap.get("enrolled"):
                 return store.update(db, rid, status="worker_unavailable", reason=cap["reason"])
@@ -359,6 +373,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                 engine["snapshot"], root / "sources", rid, active_job_ids=active, confirm=data.confirm
             )
             if data.confirm:
+                store.update(db, rid, worktree_removed=True)
                 store.event(db, rid, "cleanup", "Removed the reviewed candidate worktree.")
             return result
 
@@ -373,14 +388,24 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
         )
 
     @app.get(prefix + "/exports/{rid}")
-    def export(rid: str, format: Literal["json", "markdown", "zip"] = "json"):
+    def export(
+        rid: str,
+        format: Literal["json", "markdown", "zip"] = "json",
+        include_raw: bool = False,
+        include_patch: bool = False,
+    ):
         data = reports.bundle(store, rid)
+        attachments = reports.attachments(store, data, include_raw=include_raw, include_patch=include_patch)
+        if attachments:
+            data["optional_files"] = [
+                {"name": name, "bytes": len(content)} for name, content in attachments.items()
+            ]
         if format == "json":
             return data
         if format == "markdown":
             return Response(reports.markdown(data), media_type="text/markdown")
         return Response(
-            reports.archive(data),
+            reports.archive(data, attachments),
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="metallab-{rid}.zip"'},
         )

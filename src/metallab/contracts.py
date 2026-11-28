@@ -21,6 +21,8 @@ class ModelInput(Input):
 
 
 class WorkloadInput(Input):
+    preset: Literal["small", "medium", "long", "stress", "sustained", "repeated-prefix"] | None = None
+    suite_version: Literal[1] | None = None
     name: str = Field(min_length=1, max_length=100)
     prompt: str = Field(min_length=1, max_length=131072)
     max_tokens: int = Field(default=32, ge=1, le=4096)
@@ -73,12 +75,16 @@ class SessionInput(Plan):
     public_url: str | None = Field(default=None, max_length=512)
     provider_endpoint: str | None = Field(default=None, max_length=200)
     provider_model: str | None = Field(default=None, max_length=100)
+    review_source: bool = False
+    share_source_excerpt: bool = False
     stop_on_target: bool = False
 
     @model_validator(mode="after")
     def connector_pair(self):
         if bool(self.provider_endpoint) != bool(self.provider_model):
             raise ValueError("Supply both a local provider endpoint and its model alias.")
+        if self.share_source_excerpt and not (self.review_source and self.provider_endpoint):
+            raise ValueError("Enable source review and select a local provider before sharing an excerpt.")
         return self
 
     max_failures: int = Field(default=2, ge=1, le=10)

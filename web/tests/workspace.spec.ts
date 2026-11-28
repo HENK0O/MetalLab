@@ -283,3 +283,87 @@ test("XML profile import preserves timing evidence and original bytes", async ({
     page.getByRole("heading", { name: "Instruments XML" }),
   ).toBeVisible();
 });
+
+test("source policy requires explicit consent and clears it when the destination changes", async ({
+  page,
+  agent,
+}) => {
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("button", { name: "Load fixture workspace" }).click();
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  await page.getByRole("link", { name: "Research", exact: true }).click();
+  await page.getByRole("button", { name: "New session" }).click();
+  await page.getByText("Advanced options", { exact: true }).click();
+  const review = page.getByRole("checkbox", {
+    name: /Reserve up to one candidate/,
+  });
+  const share = page.getByRole("checkbox", { name: /Allow the local model/ });
+  await expect(review).not.toBeChecked();
+  await expect(share).toBeDisabled();
+  await review.check();
+  await page
+    .getByLabel("Local model endpoint")
+    .fill("http://127.0.0.1:8181/v1");
+  await page.getByLabel("Provider model identifier").fill("fixture-local");
+  await share.check();
+  await page
+    .getByLabel("Local model endpoint")
+    .fill("http://127.0.0.1:8282/v1");
+  await expect(share).not.toBeChecked();
+  await page.getByLabel("Local model endpoint").fill("");
+  await page.getByLabel("Provider model identifier").fill("");
+  await expect(share).toBeDisabled();
+  await page.getByLabel("Candidate attempts").fill("1");
+  await page.getByRole("button", { name: "Start research session" }).click();
+  const value = (name: string) =>
+    page
+      .locator("dt")
+      .filter({ hasText: new RegExp("^" + name + "$") })
+      .locator("+ dd");
+  await expect(value("Allowed candidates")).toContainText("Source review");
+  await expect(value("Share source excerpt")).toHaveText("Disabled");
+  await page.reload();
+  await expect(value("Source review")).toHaveText("Enabled");
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Inspect managed files" }).click();
+  await expect(
+    page.getByText("No managed snapshots or worktrees"),
+  ).toBeVisible();
+});
+
+test("workload preset remains traceable after editing its generation settings", async ({
+  page,
+  agent,
+}) => {
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("button", { name: "Load fixture workspace" }).click();
+  await expect(
+    page.locator(".metric").filter({ hasText: "Decode throughput" }),
+  ).toContainText("32");
+  await page.getByRole("link", { name: "Setup", exact: true }).click();
+  await page.getByRole("button", { name: /Workload.*registered/ }).click();
+  await page
+    .getByLabel("Model for preset sizing")
+    .selectOption({ label: "Synthetic token model" });
+  const preset = page.getByLabel("Starting preset");
+  await expect(preset.getByRole("option")).toHaveCount(7);
+  await preset.selectOption("repeated-prefix");
+  const duration = page.getByLabel("Maximum output tokens");
+  await expect(page.getByLabel("Prompt", { exact: true })).not.toHaveValue("");
+  await page.getByLabel("Name", { exact: true }).fill("Edited repeat case");
+  await duration.fill("7");
+  await page.getByRole("button", { name: "Create workload" }).click();
+  const recorded = page
+    .getByRole("row")
+    .filter({ hasText: "Edited repeat case" });
+  await recorded.getByText("Inspect").click();
+  await expect(recorded).toContainText('"preset": "repeated-prefix"');
+  await expect(recorded).toContainText('"suite_version": 1');
+  await expect(recorded).toContainText('"max_tokens": 7');
+});

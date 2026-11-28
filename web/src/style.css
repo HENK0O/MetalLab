@@ -1185,3 +1185,32 @@ dialog pre {
     visibility: visible;
   }
 }
+.action-form label.check-option {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.action-form .check-option input {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent-button);
+}
+.cleanup-confirm {
+  display: flex;
+  gap: 14px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.cleanup-confirm .action-form {
+  padding: 12px 0 0;
+}
+.cleanup-confirm .primary {
+  background: var(--danger);
+  color: var(--panel);
+}

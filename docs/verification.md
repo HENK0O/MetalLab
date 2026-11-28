@@ -13,3 +13,5 @@ The portable tier runs the application against deterministic fixtures. The nativ
 | Worker execution | Disabled on the acceptance Mac. Reviewed worktree, digest, denial and cleanup tests use portable controls. | No administrator-enrolled native worker was available for a live source experiment. |
 
 Published native samples and run-specific limitations are in [the evidence directory](../examples/native/) and the [adapter guide](adapters.md). The first-run commands and policy boundaries are in the [operations guide](operations.md). The release acceptance gates for a provisioned worker and a representative pretrained MLX-LM model remain open.
+
+The native review-only acceptance run used MLX-LM baseline `aac6becdb231479c9eb5fa0258005b46`. Session `4cfdc70f08844352b1f91a43324704e6` reserved one attempt and produced proposal `1f2ddeb5c9914efd81aaccb4320d3dfa` from the pinned decode loop. The exported patch matched the reviewed SHA-256 `a01ae57c2f6d9ab10e49d671fa67114d1aae6ae1d81ea94654a7987d32caca34`. The live API reported an unavailable native worker on approval. The cleanup preview resolved the registered candidate worktree.

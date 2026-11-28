@@ -44,13 +44,19 @@ def parser():
     q.add_argument("--revision", default="HEAD")
     q.add_argument("--executable")
     group("model", "add list")["add"].add_argument("--path", required=True)
-    q = group("workload", "add list")["add"]
+    wg = group("workload", "add list presets")
+    wg["presets"].add_argument("--model")
+    q = wg["add"]
     q.add_argument("--name", required=True)
     prompt = q.add_mutually_exclusive_group(required=True)
     prompt.add_argument("--prompt")
     prompt.add_argument("--prompt-file", type=Path)
+    prompt.add_argument(
+        "--preset", choices=["small", "medium", "long", "stress", "sustained", "repeated-prefix"]
+    )
+    q.add_argument("--model", help="Size a preset using the registered context limit")
     q.add_argument("--held-out-file", type=Path)
-    q.add_argument("--max-tokens", type=int, default=32)
+    q.add_argument("--max-tokens", type=int)
     q.add_argument("--seed", type=int, default=0)
     b = group("baseline", "run status list")
     for field in ("engine", "model", "workload"):
@@ -84,6 +90,8 @@ def parser():
     q.add_argument("--provider-endpoint")
     q.add_argument("--provider-model")
     q.add_argument("--stop-on-target", action="store_true")
+    q.add_argument("--review-source", action="store_true")
+    q.add_argument("--share-source-excerpt", action="store_true")
     for q in (re["start"], ex["run"]):
         q.add_argument("--objective", choices=["decode_tps", "prefill_tps"], default="decode_tps")
         q.add_argument("--minimum-effect-pct", type=float, default=5)
@@ -107,6 +115,10 @@ def parser():
     q.add_argument("id")
     q.add_argument("--format", choices=["json", "markdown", "zip"], default="json")
     q.add_argument("--output", type=Path)
+    q.add_argument(
+        "--include-raw", action="store_true", help="Include potentially private raw measurement files"
+    )
+    q.add_argument("--include-patch", action="store_true", help="Include reviewed source diffs")
     return p
 
 
@@ -276,7 +288,10 @@ def dispatch(a):
             return request(root, "maintenance/recovery")
         return request(root, "maintenance/cleanup/" + a.id, {"confirm": a.confirm}, a.idempotency_key)
     if cmd == "export":
-        content = request(root, "exports/" + a.id + "?format=" + a.format, raw=True)
+        options = urlencode(
+            {"format": a.format, "include_raw": a.include_raw, "include_patch": a.include_patch}
+        )
+        content = request(root, "exports/" + a.id + "?" + options, raw=True)
         if a.output:
             with a.output.open("xb") as output:
                 output.write(content)
@@ -320,12 +335,24 @@ def dispatch(a):
         body = {"adapter": a.adapter, "path": a.path, "revision": a.revision, "executable": a.executable}
     elif cmd == "model":
         body = {"path": a.path}
+    elif cmd == "workload" and (action == "presets" or a.preset):
+        presets = request(
+            root, "workload-presets" + ("?" + urlencode({"model_id": a.model}) if a.model else "")
+        )
+        if action == "presets":
+            return presets
+        body = next(w for w in presets["items"] if w["name"] == a.preset)
+        body.update(name=a.name, preset=a.preset, seed=a.seed)
+        if a.max_tokens is not None:
+            body["max_tokens"] = a.max_tokens
+        if a.held_out_file:
+            body["held_out_prompt"] = a.held_out_file.read_text()
     elif cmd == "workload":
         body = {
             "name": a.name,
             "prompt": a.prompt_file.read_text() if a.prompt_file else a.prompt,
             "seed": a.seed,
-            "max_tokens": a.max_tokens,
+            "max_tokens": a.max_tokens if a.max_tokens is not None else 32,
         }
         if a.held_out_file:
             body["held_out_prompt"] = a.held_out_file.read_text()
@@ -348,6 +375,8 @@ def dispatch(a):
                     k: getattr(a, k)
                     for k in (
                         "max_candidates",
+                        "review_source",
+                        "share_source_excerpt",
                         "wall_seconds",
                         "stop_on_target",
                         "public_url",

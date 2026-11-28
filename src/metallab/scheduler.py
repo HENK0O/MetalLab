@@ -55,6 +55,7 @@ class Scheduler:
         while not self.shutdown.is_set():
             try:
                 self.connectors()
+                self.draft()
                 self.plan()
                 worked = self.step()
                 self.issue = None
@@ -76,6 +77,8 @@ class Scheduler:
             ]
         for session in pending:
             for kind, setting in (("public", "public_url"), ("provider", "provider_endpoint")):
+                if kind == "provider" and session.get("share_source_excerpt"):
+                    continue
                 if not session.get(setting) or session[kind + "_calls"]:
                     continue
                 try:
@@ -126,6 +129,110 @@ class Scheduler:
                 finally:
                     os.close(fd)
 
+    @staticmethod
+    def source_due(session):
+        return (
+            session.get("review_source")
+            and not session.get("source_checked")
+            and (session["attempts"] > 0 or session["max_candidates"] == 1)
+            and session["attempts"] < session["max_candidates"]
+            and session["deadline"] > time.time() + 6
+        )
+
+    def draft(self):
+        """Freeze at most one reviewable source proposal under a finite session policy."""
+        from . import science
+
+        with self.s.connection() as db:
+            pending = [
+                s
+                for s in self.s.items(db, "sessions", status="running")
+                if self.source_due(s) and not s["active_id"]
+            ]
+        for session in pending:
+            try:
+                fd = accelerator_lock()
+            except BlockingIOError:
+                return
+            try:
+                with self.s.transaction() as db:
+                    session = self.s.get(db, session["id"])
+                    if session["status"] != "running" or session.get("source_checked"):
+                        continue
+                    self.s.update(db, session["id"], source_checked=True)
+                    run = self.s.get(db, session["run_id"])
+                    engine = self.s.get(db, run["engine_id"])
+                    scope = {
+                        "run_id": run["id"],
+                        "workload_id": run["workload_id"],
+                        "adapter": engine["kind"],
+                        "metrics": run["metrics"],
+                        "effective_config": run.get("effective_config", {}),
+                    }
+                    refs = self.lab.evidence(db, "clear_cache", engine["id"])
+                    proposal = science.source_proposal(engine.get("snapshot"), scope, evidence=refs)
+                    if not proposal or any(
+                        (e.get("hypothesis") or {}).get("signature") == proposal["signature"]
+                        for e in self.s.items(db, "experiments", run_id=run["id"])
+                    ):
+                        self.s.event(
+                            db,
+                            session["id"],
+                            "source_skipped",
+                            "The source rule has no new applicable proposal for this baseline.",
+                        )
+                        continue
+                    self.s.update(db, session["id"], attempts=session["attempts"] + 1)
+                    use_provider = bool(
+                        session.get("share_source_excerpt") and not session["provider_calls"]
+                    )
+                    if use_provider:
+                        self.s.update(db, session["id"], provider_calls=1)
+                    self.s.event(
+                        db, session["id"], "reserved", "Reserved one attempt for a scoped source proposal."
+                    )
+                if use_provider:
+                    proposal = science.source_proposal(
+                        engine["snapshot"],
+                        scope,
+                        evidence=refs,
+                        provider={
+                            "endpoint": session["provider_endpoint"],
+                            "model": session["provider_model"],
+                            "enabled": True,
+                            "share_excerpt": True,
+                        },
+                    )
+                with self.s.transaction() as db:
+                    status = self.s.get(db, session["id"])
+                    if status["status"] != "running" or time.time() >= status["deadline"]:
+                        self.s.event(
+                            db,
+                            session["id"],
+                            "source_interrupted",
+                            "The proposal ended after a stop, pause or deadline.",
+                        )
+                        continue
+                    hypothesis = self.s.add(db, "hypotheses", proposal, {"session": session["id"]})
+                    self.lab.experiment(
+                        db,
+                        {**session, "patch": proposal["patch"], "allowed_paths": proposal["allowed_paths"]},
+                        session,
+                        hypothesis,
+                    )
+                    self.s.event(
+                        db,
+                        session["id"],
+                        "review",
+                        "Staged a scoped diff for human review. Configuration research can continue.",
+                    )
+            except (ValueError, OSError, Problem) as exc:
+                with self.s.transaction() as db:
+                    self.s.event(db, session["id"], "source_unavailable", str(exc)[:400])
+                    self.s.update(db, session["id"], failures=session["failures"] + 1)
+            finally:
+                os.close(fd)
+
     def plan(self):
         from . import science
 
@@ -167,6 +274,8 @@ class Scheduler:
                     reason = "Preregistered target reached."
                 if reason:
                     self.lab.end(db, session, "completed", reason)
+                    continue
+                if self.source_due(session):
                     continue
                 run = self.s.get(db, session["run_id"])
                 engine = self.s.get(db, run["engine_id"])

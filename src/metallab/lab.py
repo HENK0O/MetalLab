@@ -213,7 +213,7 @@ class Lab:
                 "active_id": None,
                 "consumed_bytes": 0,
                 "skipped": [],
-                "allowed_types": ["config"],
+                "allowed_types": ["config", "source review"] if params.get("review_source") else ["config"],
                 "provider_calls": 0,
                 "public_calls": 0,
             },

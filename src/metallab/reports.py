@@ -39,6 +39,7 @@ def sample(row):
 def quality(value):
     return {
         "generated_tokens": value.get("generated_tokens"),
+        "native_token_hash": value.get("token_hash"),
         "token_id_digest": digest(value["token_ids"]) if value.get("token_ids") is not None else None,
         "stop_reason": value.get("stop_reason")
         if value.get("stop_reason") in ("length", "stop", "eos", "max_tokens", "limit")
@@ -71,7 +72,29 @@ def experiment(item):
             ),
         ),
         "pairs": pairs,
-        "source_patch_digest": digest(item["patch"]) if item.get("patch") else None,
+        "source_patch_digest": hashlib.sha256(item["patch"].encode()).hexdigest()
+        if item.get("patch")
+        else None,
+        "hypothesis": select(
+            item.get("hypothesis") or {},
+            (
+                "signature",
+                "scope_id",
+                "parameter",
+                "mechanism",
+                "rationale",
+                "required_capabilities",
+                "validation",
+                "failure_mode",
+                "evidence_ids",
+                "guardrails",
+            ),
+        )
+        or None,
+        "candidate_identity": {
+            "base": (item.get("review") or {}).get("base"),
+            "configuration_delta": item.get("delta", {}),
+        },
     }
 
 
@@ -93,7 +116,7 @@ def bundle(store, rid):
         )
         ids = [run["id"], rid] + [e["id"] for e in attempts]
         artifacts = [
-            select(a, ("owner_id", "name", "sha256", "size"))
+            select(a, ("id", "owner_id", "name", "sha256", "size"))
             for a in store.items(db, "artifacts")
             if a.get("owner_id") in ids
         ]
@@ -122,6 +145,28 @@ def bundle(store, rid):
                 select(e, ("id", "commit", "blob", "line_start", "line_end", "confidence"))
                 for e in search(db, "prefill", eng["snapshot"]["id"], 8)
             ]
+        runtime_records = [
+            select(
+                e,
+                (
+                    "id",
+                    "commit",
+                    "blob",
+                    "line_start",
+                    "line_end",
+                    "run_id",
+                    "workload_id",
+                    "artifact_sha256",
+                    "source_field",
+                    "mechanisms",
+                    "blocks",
+                    "status",
+                    "confidence",
+                ),
+            )
+            for e in store.items(db, "evidence", run_id=run["id"])
+            if e.get("kind") == "runtime observation"
+        ]
     hardware = run.get("manifest", {}).get("hardware", {})
     report = {
         "schema": "metallab.report.v1",
@@ -134,6 +179,7 @@ def bundle(store, rid):
             "metrics": measurements(run.get("metrics", {})),
             "quality": quality(run.get("quality", {})),
             "samples": [sample(s) for s in run.get("samples", [])],
+            "metric_provenance": (run.get("samples") or [{}])[0].get("metric_info", {}),
             "effective_config": select(
                 run.get("effective_config", {}), ("prefill_step_size", "max_tokens", "seed", "batch_size")
             ),
@@ -155,6 +201,7 @@ def bundle(store, rid):
         "attempts": jobs,
         "raw_references": artifacts,
         "source_references": evidence,
+        "runtime_observations": runtime_records,
         "limitations": [
             "Shareable export omits raw files, prompts, local paths and private source. Recover inputs locally and compare their hashes before replay.",
             "A phase throughput measurement alone cannot establish GPU utilization or a dispatch bottleneck.",
@@ -185,6 +232,26 @@ def bundle(store, rid):
                 "provider_calls",
             ),
         )
+    if run["fixture"]:
+        report["replay"] = [
+            "metallab --workspace FIXTURE_WORKSPACE serve --fixture --open",
+            "metallab --workspace FIXTURE_WORKSPACE baseline list",
+        ]
+    else:
+        report["replay"][0] = "export METALLAB_WORKSPACE=WORKSPACE"
+        report["replay"].insert(1, "metallab start")
+    for experiment_record in attempts:
+        if experiment_record.get("delta", {}).get("prefill_step_size"):
+            size = experiment_record["delta"]["prefill_step_size"]
+            plan = experiment_record["plan"]
+            report["replay"].append(
+                f"metallab experiment run --run RUN_ID --prefill-step-size {size} --objective {plan['objective']} --minimum-effect-pct {plan['minimum_effect_pct']} --max-ttft-increase-pct {plan['max_ttft_increase_pct']} --max-memory-increase-pct {plan['max_memory_increase_pct']}"
+                + (
+                    f" --max-peak-memory-bytes {plan['max_peak_memory_bytes']}"
+                    if plan.get("max_peak_memory_bytes")
+                    else ""
+                )
+            )
     return report
 
 
@@ -237,8 +304,29 @@ def markdown(data):
     return "\n".join(lines)
 
 
-def archive(report):
+def attachments(store, report, *, include_raw=False, include_patch=False):
+    files: dict[str, bytes] = {}
+    if not include_raw and not include_patch:
+        return files
+    if include_raw and sum(a["size"] for a in report["raw_references"]) > 64 * 1024**2:
+        raise Problem("export_size", "Download individual artifacts for exports above 64 MiB.")
+    with store.connection() as db:
+        if include_raw:
+            for a in report["raw_references"]:
+                name = "raw/" + a["sha256"] + ".json"
+                if name not in files:
+                    files[name] = store.artifact_bytes(store.get(db, a["id"], "artifacts"))
+        if include_patch:
+            for e in report["experiments"]:
+                patch = store.get(db, e["id"], "experiments").get("patch")
+                if patch:
+                    files["patches/" + e["id"] + ".patch"] = patch.encode()
+    return files
+
+
+def archive(report, extra=None):
     files = {"report.json": json.dumps(report, indent=2).encode(), "report.md": markdown(report).encode()}
+    files.update(extra or {})
     sums = "".join(hashlib.sha256(v).hexdigest() + "  " + k + "\n" for k, v in files.items())
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

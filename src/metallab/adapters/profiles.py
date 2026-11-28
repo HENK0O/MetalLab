@@ -49,7 +49,7 @@ def _trace_archive(path: Path, out) -> None:
                     raise AdapterError("trace_size", "Export one recording with fewer than 4096 files.")
                 if not p.is_file() or p.stat().st_size > min(MAX_FILE, MAX_BUNDLE - total):
                     raise AdapterError("trace_size", "Export a smaller Instruments recording.")
-                data = read_regular(p, MAX_FILE) if p.stat().st_size else b""
+                data = read_regular(p, min(MAX_FILE, MAX_BUNDLE - total)) if p.stat().st_size else b""
                 total += len(data)
                 archive.writestr(zipfile.ZipInfo(p.relative_to(path).as_posix()), data)
     if not count:
@@ -57,7 +57,7 @@ def _trace_archive(path: Path, out) -> None:
 
 
 def _xml_spans(data: bytes) -> list[dict]:
-    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", data, re.IGNORECASE):
+    if b"\x00" in data or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", data, re.IGNORECASE):
         raise AdapterError("trace_schema", "Export plain UTF-8 Instruments XML without a DTD.")
     try:
         # Decode explicitly before parsing to prevent alternate encodings bypassing DTD screening.

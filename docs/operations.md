@@ -68,3 +68,9 @@ A separate operator can provision a data-only Llama-family checkpoint for a loca
 hf download HuggingFaceTB/SmolLM2-135M-Instruct --revision 12fd25f77366fa6b3b4b768ec3050bf629380bac --include '*.safetensors' '*.json' '*.txt' --local-dir "$LOCAL_MODEL"
 metallab model add --path "$LOCAL_MODEL"
 ```
+
+An operator can enable one source-review candidate with `research start --review-source`. The calibrated MLX-LM rule inspects the pinned decode loop and stages an applicable diff with an anchor and validation plan. A staged draft consumes an attempt and awaits separate approval. To use a local provider for that draft, additionally select its endpoint and model and pass `--share-source-excerpt`. This grants one bounded request containing the calibrated five-line excerpt. Export the result as a patch or inspect the exact digest in the experiment view. The [evidence guide](evidence.md) documents its applicability.
+
+The shareable report contains checksums and metadata by default. To include sensitive raw samples or source diffs, pass `--include-raw` or `--include-patch` explicitly to `metallab export`. Preview the additional filenames with JSON before using `--format zip`. Optional files are covered by the ZIP digest manifest. A private trace remains a separate authenticated download.
+
+Use `metallab workload presets` to inspect the versioned small, medium, long, stress, sustained decode and repeated-prefix prompt pairs. Add `--model MODEL_ID` to use a registered context limit. Create a case with `metallab workload add --name "Sustained decode" --preset sustained --model MODEL_ID`. The actual tokenizer and effective output count determine the measured workload. The repeated-prefix pair uses a shared prompt prefix in fresh processes. Persistent prefix-cache reuse requires an adapter that can measure the same live cache.

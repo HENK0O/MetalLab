@@ -16,6 +16,12 @@ from metallab.store import Problem, Store
 from metallab.system import accelerator_lock
 
 
+@pytest.fixture(autouse=True)
+def isolate_fixture_accelerator(tmp_path, monkeypatch):
+    # Fixture tests on the same host may run alongside an explicitly launched agent.
+    monkeypatch.setattr("metallab.system.tempfile.gettempdir", lambda: str(tmp_path))
+
+
 def make_lab(root):
     lab = Lab(Store(root))
     lab.fixture()
@@ -150,3 +156,57 @@ def test_atomic_artifact_integrity(tmp_path, monkeypatch):
     with pytest.raises(OSError), lab.s.transaction() as db:
         lab.s.artifact(db, {"v": 2}, "partial.json", run["id"])
     assert len(lab.state()["artifacts"]) == 1
+
+
+def test_research_source_proposal_reserves_attempt_without_execution(tmp_path, monkeypatch):
+    import subprocess
+
+    from metallab import science
+
+    repo = tmp_path / "engine"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    git("init")
+    (repo / "kernel.py").write_text("def step():\n    return 1\n")
+    git("add", "kernel.py")
+    git("-c", "user.name=Example", "-c", "user.email=dev@example.invalid", "commit", "-m", "Initial kernel")
+    lab, worker = make_lab(tmp_path / "state")
+    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    worker.step()
+    with lab.s.transaction() as db:
+        run = lab.s.items(db, "runs")[0]
+        snap = science.snapshot(repo, "HEAD", lab.s.root / "sources")
+        lab.s.update(db, run["engine_id"], snapshot=snap)
+        session = lab.session(
+            db, SessionInput(run_id=run["id"], max_candidates=1, review_source=True).model_dump()
+        )
+    patch = "diff --git a/kernel.py b/kernel.py\n--- a/kernel.py\n+++ b/kernel.py\n@@ -1,2 +1,2 @@\n def step():\n-    return 1\n+    return 2\n"
+    monkeypatch.setattr(
+        science,
+        "source_proposal",
+        lambda *a, **k: {
+            "patch": patch,
+            "allowed_paths": ["kernel.py"],
+            "signature": "test",
+            "mechanism": "Synthetic source proposal",
+        },
+    )
+    worker.draft()
+    worker.plan()
+    state = lab.state()
+    assert state["sessions"][0]["attempts"] == 1 and state["sessions"][0]["status"] == "completed"
+    exp = state["experiments"][0]
+    assert exp["status"] == "awaiting_approval"
+    assert all(j["kind"] != "source_smoke" for j in state["jobs"])
+    report = bundle(lab.s, session["id"])
+    from metallab.reports import attachments
+
+    assert not attachments(lab.s, report)
+    files = attachments(lab.s, report, include_patch=True, include_raw=True)
+    uploaded = files["patches/" + exp["id"] + ".patch"]
+    assert hashlib.sha256(uploaded).hexdigest() == report["experiments"][0]["source_patch_digest"]
+    assert any(k.startswith("raw/") for k in files)
+    assert (repo / "kernel.py").read_text() == "def step():\n    return 1\n"

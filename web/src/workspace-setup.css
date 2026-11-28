@@ -20,7 +20,7 @@
   min-height: 38px;
 }
 .model-picker select,
-.model-configuration .configuration-row select {
+.research-launch .launch-options select {
   appearance: none;
   min-height: 38px;
   padding-inline: 10px 29px;
@@ -77,8 +77,7 @@
 .configuration-row + .configuration-row {
   border-top: 1px solid var(--line);
 }
-.configuration-row > span,
-.action-form .configuration-row > label {
+.configuration-row > span {
   font-size: 0.82rem;
   color: var(--muted);
   padding-top: 2px;
@@ -101,9 +100,6 @@
 .configuration-row code {
   color: var(--muted);
   font-size: 0.76rem;
-}
-.configuration-row select {
-  max-width: 320px;
 }
 .configuration-source {
   display: flex;

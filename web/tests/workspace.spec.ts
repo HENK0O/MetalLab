@@ -209,6 +209,7 @@ test("resource guard preserves research attempts across resume and stop", async 
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
+  await page.getByText("Advanced setup", { exact: true }).click();
   await page.getByRole("button", { name: "Load fixture workspace" }).click();
   await expect(
     page.locator(".metric").filter({ hasText: "Decode throughput" }),
@@ -255,6 +256,7 @@ test("XML profile import preserves timing evidence and original bytes", async ({
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
+  await page.getByText("Advanced setup", { exact: true }).click();
   await page.getByRole("button", { name: "Load fixture workspace" }).click();
   await expect(
     page.locator(".metric").filter({ hasText: "Decode throughput" }),
@@ -295,6 +297,7 @@ test("source policy requires explicit consent and clears it when the destination
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
+  await page.getByText("Advanced setup", { exact: true }).click();
   await page.getByRole("button", { name: "Load fixture workspace" }).click();
   await expect(
     page.locator(".metric").filter({ hasText: "Decode throughput" }),
@@ -346,6 +349,7 @@ test("workload preset remains traceable after editing its generation settings", 
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
+  await page.getByText("Advanced setup", { exact: true }).click();
   await page.getByRole("button", { name: "Load fixture workspace" }).click();
   await expect(
     page.locator(".metric").filter({ hasText: "Decode throughput" }),
@@ -679,6 +683,7 @@ test("connects the engine before research and retains its selected checkout", as
     path: "/local/model",
     name: "Example checkpoint",
     kind: "mlxl3",
+    size_bytes: null,
     engine_ready: true,
     ready: true,
   };
@@ -744,8 +749,8 @@ test("connects the engine before research and retains its selected checkout", as
       json: {
         desktop: {
           available: true,
-          label: "Engine defaults",
-          values: {},
+          label: "MLXL3 Desktop",
+          values: { mtp: true, mtp_depth: 3 },
           limitations: [],
         },
       },
@@ -809,25 +814,37 @@ test("connects the engine before research and retains its selected checkout", as
     .click();
   await models.selectOption(model.path);
   const launcher = page.getByRole("region", { name: "Optimization agent" });
+  const source = launcher.getByRole("region", { name: "Engine source" });
+  await expect(source.getByText("MLXL3 source connected")).toBeVisible();
+  await expect(
+    source.getByRole("button", { name: "Change source" }),
+  ).toBeVisible();
   const profile = launcher.getByRole("combobox", { name: "Baseline profile" });
-  await expect(profile).toHaveValue("desktop");
-  await expect(profile.locator("option:checked")).toHaveText("Engine defaults");
-  expect(profileEngine).toBe("connected");
+  await expect(profile).toBeHidden();
   const executable = launcher.getByText("/local/bin/optimized", {
     exact: true,
   });
+  const checkout = launcher.getByText("/local/engine", { exact: true });
   await expect(executable).toBeHidden();
+  await expect(checkout).toBeHidden();
   await launcher.getByText("Configuration", { exact: true }).click();
+  await expect(profile).toHaveValue("auto");
+  await expect.poll(() => profileEngine).toBe("connected");
+  await profile.selectOption("controlled");
+  await expect(profile).toHaveValue("controlled");
+  await profile.selectOption("auto");
   await expect(executable).toBeVisible();
+  await expect(checkout).toBeVisible();
+  await launcher.getByText("Configuration", { exact: true }).click();
   await launcher.getByRole("button", { name: "Find optimizations" }).click();
   await expect(page).toHaveURL(/#setup\/new-run$/);
   expect(launch).toMatchObject({
     model_path: model.path,
     engine_id: "connected",
     research: {
-      profile: "desktop",
       public_research: false,
       share_excerpts: false,
     },
   });
+  expect(launch.research).not.toHaveProperty("profile");
 });

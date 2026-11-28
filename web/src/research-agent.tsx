@@ -113,7 +113,12 @@ export function ResearchAgentLaunch({
   const previewKey = JSON.stringify([modelPath, source, retry]);
   const desktop = preview?.key === previewKey ? preview.desktop : undefined;
   const error = preview?.key === previewKey ? preview.error : undefined;
-  const [choice, setChoice] = useState("");
+  const [override, setOverride] = useState<{
+    engine?: string;
+    value: "desktop" | "controlled";
+  }>();
+  const choice =
+    override && override.engine === source ? override.value : "auto";
   const lastRun = previous
     ? workspace.runs.find((r) => r.id === previous.run_id)
     : undefined;
@@ -136,11 +141,6 @@ export function ResearchAgentLaunch({
       });
     return () => abort.abort();
   }, [modelPath, mlx, previewKey, source]);
-  const profile =
-    mlx && desktop?.available && choice !== "controlled"
-      ? "desktop"
-      : "controlled";
-  const loading = mlx && !error && !desktop;
   const displayAdapter = adapter || string(selectedEngine?.kind);
   const engineName =
     displayAdapter === "mlxl3"
@@ -161,11 +161,20 @@ export function ResearchAgentLaunch({
   const importedLabel = savedSettings
     ? "Saved MLXL3 Desktop settings"
     : "Engine defaults";
-  const profileLabel = loading
-    ? "Checking saved settings…"
-    : profile === "desktop"
-      ? importedLabel
-      : "Controlled benchmark";
+  const requiresDesktop = choice === "desktop";
+  const desktopUnavailable = requiresDesktop && !desktop?.available;
+  const profilePreview =
+    !mlx || choice === "controlled"
+      ? "Controlled benchmark"
+      : !desktop
+        ? error
+          ? "Determined at launch"
+          : "Checking saved settings…"
+        : desktop.available
+          ? importedLabel
+          : requiresDesktop
+            ? "Saved settings unavailable"
+            : "Controlled benchmark";
   return (
     <section aria-label="Optimization agent" className="research-launch">
       <ActionForm
@@ -176,7 +185,8 @@ export function ResearchAgentLaunch({
             : "Starting optimization agent…"
         }
         disabled={
-          !needsConnection && (disabled || loading || !modelPath || !canRun)
+          !needsConnection &&
+          (disabled || desktopUnavailable || !modelPath || !canRun)
         }
         onRun={async (data, key) => {
           if (needsConnection) {
@@ -185,7 +195,7 @@ export function ResearchAgentLaunch({
           }
           const research: ObjectData = {
             objective: data.get("objective"),
-            profile,
+            ...(choice === "auto" ? {} : { profile: choice }),
             public_research: data.has("public_research"),
             share_excerpts: data.has("share_excerpts"),
           };
@@ -225,48 +235,22 @@ export function ResearchAgentLaunch({
               </strong>
             </div>
           </div>
-          <div className="configuration-row">
-            <label htmlFor="launch-profile">Profile</label>
-            <div>
-              <select
-                id="launch-profile"
-                aria-label="Baseline profile"
-                name="profile"
-                value={profile}
-                disabled={loading || !canUseProfile}
-                onChange={(e) => setChoice(e.target.value)}
-              >
-                {mlx && desktop?.available && (
-                  <option value="desktop">{importedLabel}</option>
-                )}
-                <option value="controlled">
-                  {!canUseProfile
-                    ? "Choose a supported model"
-                    : loading
-                      ? profileLabel
-                      : "Controlled benchmark"}
-                </option>
-              </select>
-            </div>
-          </div>
           <div
             className="configuration-row"
             role="region"
-            aria-label="Engine repository"
+            aria-label="Engine source"
           >
-            <span>Repository</span>
+            <span>Engine source</span>
             <div className="configuration-source">
               {checkout ? (
                 <>
-                  <div>
-                    <strong>{title(selectedEngine)}</strong>
-                  </div>
+                  <strong>{engineName} source connected</strong>
                   <button
                     type="button"
                     className="secondary"
                     onClick={() => openRepository(displayAdapter)}
                   >
-                    Change repository
+                    Change source
                   </button>
                 </>
               ) : (
@@ -296,17 +280,9 @@ export function ResearchAgentLaunch({
                 ...(checkout
                   ? { checkout, commit: selectedEngine?.commit }
                   : {}),
+                ...(canUseProfile ? { profile_preview: profilePreview } : {}),
               }}
             />
-            {canUseProfile && !loading && (
-              <p className="note">
-                {profile === "controlled"
-                  ? "Fixed benchmark settings."
-                  : savedSettings
-                    ? "MetalLab runs the executable directly with saved Desktop preferences."
-                    : "MetalLab runs the executable directly with the engine’s default settings."}
-              </p>
-            )}
             {!needsConnection && canUseProfile && (
               <>
                 {lastRun && (
@@ -323,6 +299,30 @@ export function ResearchAgentLaunch({
                   </details>
                 )}
                 <div className="fields">
+                  <label>
+                    Baseline profile
+                    <select
+                      name="profile"
+                      aria-label="Baseline profile"
+                      value={choice}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setOverride(
+                          value === "desktop" || value === "controlled"
+                            ? { engine: source, value }
+                            : undefined,
+                        );
+                      }}
+                    >
+                      <option value="auto">Automatic</option>
+                      {mlx && (desktop?.available || requiresDesktop) && (
+                        <option value="desktop" disabled={!desktop?.available}>
+                          {importedLabel}
+                        </option>
+                      )}
+                      <option value="controlled">Controlled benchmark</option>
+                    </select>
+                  </label>
                   <label>
                     Optimization objective
                     <select
@@ -352,12 +352,14 @@ export function ResearchAgentLaunch({
                     </div>
                   </>
                 )}
-                {profile === "desktop" && desktop?.values && (
-                  <Details
-                    label="Imported baseline settings"
-                    value={desktop.values}
-                  />
-                )}
+                {choice !== "controlled" &&
+                  desktop?.available &&
+                  desktop.values && (
+                    <Details
+                      label="Imported baseline settings"
+                      value={desktop.values}
+                    />
+                  )}
                 {desktop?.limitations?.map((s, i) => (
                   <p className="note" key={i}>
                     {s}

@@ -130,7 +130,7 @@ export function ResearchAgentLaunch({
     error?: string;
   }>();
   const [retry, setRetry] = useState(0);
-  const previewKey = JSON.stringify([modelPath, manualId, retry]);
+  const previewKey = JSON.stringify([modelPath, adapter, manualId, retry]);
   const result = preview?.key === previewKey ? preview.result : undefined;
   const desktop = result?.desktop;
   const found = result?.source;
@@ -145,8 +145,9 @@ export function ResearchAgentLaunch({
     ? workspace.runs.find((r) => r.id === previous.run_id)
     : undefined;
   const mlx = adapter === "mlxl3";
+  const supported = mlx || adapter === "mlx-lm";
   useEffect(() => {
-    if (!modelPath) return;
+    if (!modelPath || !supported) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ model_path: modelPath });
     if (manualId) query.set("engine_id", manualId);
@@ -161,7 +162,7 @@ export function ResearchAgentLaunch({
           setPreview({ key: previewKey, error: errorText(e) });
       });
     return () => abort.abort();
-  }, [modelPath, previewKey, manualId]);
+  }, [modelPath, previewKey, manualId, supported]);
   const displayAdapter = adapter || string(manualEngine?.kind);
   const engineName =
     displayAdapter === "mlxl3"

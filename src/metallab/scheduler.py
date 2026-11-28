@@ -7,7 +7,7 @@ import uuid
 
 from . import investigations
 from .store import Problem, digest, encode, now
-from .system import accelerator_lock, pressure_guard
+from .system import accelerator_lock, disk_guard, memory_pressure_level
 
 MEASUREMENT_PHASES = {
     "launching_runtime": "Checking inputs and starting the local engine.",
@@ -461,9 +461,13 @@ class Scheduler:
                         raise Problem("cancelled", "Cancelled by user.")
                     if session and self.s.get(db, sid)["status"] == "pausing" and force:
                         raise Problem("paused", "Session paused at a bounded checkpoint.")
-                issue = pressure_guard(self.s.root)
+                issue = disk_guard(self.s.root)
                 if issue:
                     raise Problem("resource_guard", issue)
+                if job["kind"] == "source_smoke" and memory_pressure_level() in (2, 4):
+                    raise Problem(
+                        "memory_pressure", "macOS reports memory pressure. The source worker was stopped."
+                    )
 
         def cancelled():
             nonlocal stopped

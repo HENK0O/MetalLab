@@ -167,6 +167,18 @@ def mlxl3_progress(commit, model_path, report):
     return observe
 
 
+def _memory_counters(report):
+    return (
+        {
+            key: value
+            for key, value in report.items()
+            if type(value) is int and key not in {"process_id", "process_start_abstime"}
+        }
+        if isinstance(report, dict)
+        else {}
+    )
+
+
 def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> dict:
     try:
         events = [json.loads(line) for line in data.splitlines() if line.strip()]
@@ -241,11 +253,8 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
         # Exclude returned text, local paths and request contents from numeric evidence.
         raw = {
             "stats": {k: v for k, v in s.items() if isinstance(v, (int, float)) or v is None},
-            "memory": {
-                k: v
-                for k, v in mem.items()
-                if isinstance(v, int) and k not in {"process_id", "process_start_abstime"}
-            },
+            "memory": _memory_counters(mem),
+            "load_memory": _memory_counters(ready.get("memory")),
             "ready": {
                 k: ready.get(k)
                 for k in (
@@ -274,7 +283,7 @@ def parse_mlxl3(data: bytes, commit: str, model_path: str, max_tokens: int) -> d
             "metric_info": _metadata(metrics, "MLXL3 native bridge v1, single generation round"),
             "limitations": [
                 "The native bridge supplies an ordered token hash; individual token IDs are unavailable. Older bridge revisions omit the exact reason for early stopping.",
-                "Allocator peak spans the fresh process. TTFT is the engine boundary; end-to-end first text is a separate native counter.",
+                "Allocator peak comes from the generation report. The ready event may provide separate startup memory counters. TTFT is the engine boundary.",
             ],
         }
     except (KeyError, TypeError, ValueError, ArithmeticError) as exc:

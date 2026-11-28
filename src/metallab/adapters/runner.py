@@ -4,7 +4,6 @@ import contextlib
 import os
 import platform
 import selectors
-import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +11,15 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from ..system import (
+    CRITICAL_MEMORY_PRESSURE,
+    CRITICAL_MEMORY_SECONDS,
+    MEMORY_SAMPLE_INTERVAL,
+    CriticalMemoryWindow,
+    disk_guard,
+    memory_pressure_level,
+)
 
 
 class AdapterError(ValueError):
@@ -36,15 +44,9 @@ def read_system(*argv: str) -> str | None:
 
 
 def resource_guard(scratch: Path) -> None:
-    if shutil.disk_usage(scratch).free < 256 * 1024**2:
-        raise AdapterError("disk_pressure", "Free at least 256 MiB on the workspace volume and resume.")
+    if issue := disk_guard(scratch):
+        raise AdapterError("disk_pressure", issue)
     if platform.system() == "Darwin":
-        pressure = read_system("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level")
-        if pressure in {"2", "4"}:
-            raise AdapterError(
-                "memory_pressure",
-                f"macOS reported memory pressure level {pressure}. Close other memory-intensive tasks and resume.",
-            )
         thermal = read_system("/usr/bin/pmset", "-g", "therm") or ""
         if any(
             line.strip().startswith("CPU_Speed_Limit") and line.rsplit("=", 1)[-1].strip() != "100"
@@ -76,6 +78,11 @@ def execute(
         scratch = Path(tmp)
         if guard:
             resource_guard(scratch)
+            if memory_pressure_level() == CRITICAL_MEMORY_PRESSURE:
+                raise AdapterError(
+                    "memory_pressure",
+                    "macOS is already at critical memory pressure. Wait for it to recover before starting a model.",
+                )
         source.write(stdin)
         source.seek(0)
         env = {
@@ -124,7 +131,9 @@ def execute(
         output = bytearray()
         line_start = 0
         errors = bytearray()
-        next_guard = time.monotonic() + 2
+        next_memory_sample = time.monotonic()
+        next_guard = next_memory_sample + 2
+        memory_window = CriticalMemoryWindow()
         assert proc.stdout is not None and proc.stderr is not None
         try:
             with selectors.DefaultSelector() as sel:
@@ -136,6 +145,15 @@ def execute(
                         raise AdapterError("timeout", "The runtime exceeded its reserved wall time.")
                     if cancelled and cancelled():
                         raise AdapterError("cancelled", "The controller cancelled the measurement.")
+                    if guard and now >= next_memory_sample:
+                        level = memory_pressure_level()
+                        sampled_at = time.monotonic()
+                        next_memory_sample = sampled_at + MEMORY_SAMPLE_INTERVAL
+                        if memory_window.observe(level, sampled_at):
+                            raise AdapterError(
+                                "memory_pressure",
+                                f"macOS stayed at critical memory pressure for {CRITICAL_MEMORY_SECONDS:g} seconds. The runtime was stopped.",
+                            )
                     if guard and now >= next_guard:
                         resource_guard(scratch)
                         next_guard = now + 2

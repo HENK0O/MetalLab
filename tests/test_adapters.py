@@ -18,6 +18,7 @@ from metallab.adapters import (
 )
 from metallab.adapters.identity import check_model
 from metallab.adapters.runner import execute
+from metallab.system import CriticalMemoryWindow
 
 
 def test_local_manifest_and_replacement(tmp_path):
@@ -65,6 +66,7 @@ def test_native_report_edges():
         "runtime_commit": "12345678",
         "model": "/local/model",
         "load_seconds": 1,
+        "memory": {"mlx_peak_bytes": 8192, "process_id": 42},
     }
     complete = {
         "type": "complete",
@@ -95,6 +97,8 @@ def test_native_report_edges():
     result = parse()
     assert result["metrics"]["decode_tps"] == 4 and result["metrics"]["prefill_tps"] == 200
     assert result["quality"]["token_ids"] is None
+    assert result["raw"]["load_memory"] == {"mlx_peak_bytes": 8192}
+    assert result["metrics"]["peak_memory_bytes"] == 5120
     ready["model"] = "wrong"
     with pytest.raises(AdapterError, match="different model"):
         parse()
@@ -155,6 +159,40 @@ def test_stream_parser_eos_nan_and_invalid_times():
     ):
         with pytest.raises(AdapterError):
             parse_mlx(json.dumps(report | edit).encode(), 8)
+
+
+@pytest.mark.parametrize("reset", [1, 2, None])
+def test_critical_memory_requires_three_seconds_after_recovery(reset):
+    pressure = CriticalMemoryWindow()
+    for quarter in range(20):
+        assert not pressure.observe(2, quarter / 4)
+    for quarter in range(20, 31):
+        assert not pressure.observe(4, quarter / 4)
+    assert not pressure.observe(reset, 7.75)
+    for quarter in range(32, 44):
+        assert not pressure.observe(4, quarter / 4)
+    assert pressure.observe(4, 11.0)
+
+
+def test_unobserved_gap_resets_critical_memory_window():
+    pressure = CriticalMemoryWindow()
+    assert not pressure.observe(4, 0)
+    assert not pressure.observe(4, 4)
+    for quarter in range(17, 28):
+        assert not pressure.observe(4, quarter / 4)
+    assert pressure.observe(4, 7)
+
+
+def test_runner_allows_warning_and_refuses_critical_preflight(monkeypatch):
+    from metallab.adapters import runner
+
+    monkeypatch.setattr(runner, "resource_guard", lambda _: None)
+    command = [sys.executable, "-I", "-c", "print('completed')"]
+    monkeypatch.setattr(runner, "memory_pressure_level", lambda: 2)
+    assert execute(command, guard=True) == b"completed\n"
+    monkeypatch.setattr(runner, "memory_pressure_level", lambda: 4)
+    with pytest.raises(AdapterError, match="already at critical memory pressure"):
+        execute(command, guard=True)
 
 
 def test_child_limits_and_private_environment():

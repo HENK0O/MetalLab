@@ -79,7 +79,7 @@ def test_submission_and_restart(tmp_path):
 
 
 def test_bounded_search_and_redacted_export(tmp_path, monkeypatch):
-    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
     lab, worker = make_lab(tmp_path)
     assert worker.step()
     state = lab.state()
@@ -106,7 +106,7 @@ def test_bounded_search_and_redacted_export(tmp_path, monkeypatch):
 
 
 def test_reservations_survive_pause_restart_stop(tmp_path, monkeypatch):
-    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
     lab, worker = make_lab(tmp_path)
     worker.step()
     with lab.s.transaction() as db:
@@ -133,7 +133,7 @@ def test_resource_guard_and_gpu_exclusivity(tmp_path, monkeypatch):
         assert lab.state()["jobs"][0]["status"] == "queued"
     finally:
         os.close(fd)
-    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: "Disk is full.")
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: "Disk is full.")
     worker.step()
     run = lab.state()["runs"][0]
     assert run["guard"] and run["status"] == "failed"
@@ -174,7 +174,7 @@ def test_research_source_proposal_reserves_attempt_without_execution(tmp_path, m
     git("add", "kernel.py")
     git("-c", "user.name=Example", "-c", "user.email=dev@example.invalid", "commit", "-m", "Initial kernel")
     lab, worker = make_lab(tmp_path / "state")
-    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
     worker.step()
     with lab.s.transaction() as db:
         run = lab.s.items(db, "runs")[0]
@@ -215,7 +215,7 @@ def test_research_source_proposal_reserves_attempt_without_execution(tmp_path, m
 def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatch):
     from metallab import adapters, discovery, investigations
 
-    monkeypatch.setattr("metallab.scheduler.pressure_guard", lambda _: None)
+    monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
     checkpoint = tmp_path / "model"
     checkpoint.mkdir()
     candidate = {"path": str(checkpoint), "name": "Local MLX model", "kind": "mlx-lm", "ready": True}

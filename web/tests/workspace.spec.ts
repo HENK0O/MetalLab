@@ -355,8 +355,12 @@ test("workload preset remains traceable after editing its generation settings", 
   await expect(preset.getByRole("option")).toHaveCount(7);
   await preset.selectOption("repeated-prefix");
   const duration = page.getByLabel("Maximum output tokens");
-  await expect(page.getByLabel("Prompt", { exact: true })).not.toHaveValue("");
-  await page.getByLabel("Name", { exact: true }).fill("Edited repeat case");
+  await expect(
+    page.getByRole("textbox", { name: "Prompt", exact: true }),
+  ).not.toHaveValue("");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Edited repeat case");
   await duration.fill("7");
   await page.getByRole("button", { name: "Create workload" }).click();
   const recorded = page

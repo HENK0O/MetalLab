@@ -6,8 +6,10 @@ import http.client
 import ipaddress
 import json
 import re
+import sys
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .planner import PREFILL_STEPS, fingerprint
@@ -37,29 +39,32 @@ class _Text(HTMLParser):
 
 
 def _read(conn, method, path, body, cap):
+    from ..adapters.runner import AdapterError, execute
+
+    request = {
+        "tls": isinstance(conn, http.client.HTTPSConnection),
+        "host": conn.host,
+        "port": conn.port,
+        "method": method,
+        "path": path,
+        "body": body.decode() if body else None,
+        "cap": cap,
+    }
+    conn.close()
+    # The parent wall deadline covers DNS, TLS, incomplete headers and slow
+    # response bodies. The network child receives a private HOME and stripped environment.
     try:
-        conn.request(
-            method,
-            path,
-            body=body,
-            headers={
-                "Accept": "application/json,text/plain,text/html",
-                "Content-Type": "application/json",
-                "User-Agent": "MetalLab/1",
-            },
+        content = execute(
+            [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("http_transport.py"))],
+            stdin=json.dumps(request).encode(),
+            max_bytes=cap + 1,
+            timeout=5,
         )
-        response = conn.getresponse()
-        declared = response.getheader("Content-Length")
-        if response.status != 200 or (declared and int(declared) > cap):
-            raise ScienceError(
-                "The endpoint rejected this request, redirected it, or exceeded the response limit."
-            )
-        content = response.read(cap + 1)
-        if len(content) > cap:
-            raise ScienceError("The response exceeded its authorized size.")
         return content.decode("utf-8", "strict")
-    finally:
-        conn.close()
+    except (AdapterError, UnicodeError) as exc:
+        raise ScienceError(
+            "The research endpoint timed out, redirected, rejected the request or exceeded its content limit."
+        ) from exc
 
 
 def public_note(url, *, enabled=False):
@@ -101,12 +106,7 @@ def public_note(url, *, enabled=False):
     }
 
 
-def local_suggestion(endpoint, model, *, adapter, metric, allowed, evidence_ids, enabled=False):
-    """Accept one recipe backed by supplied references, never arbitrary flags."""
-    if not enabled:
-        raise ScienceError(
-            "Enable and budget the local provider for this session before requesting a proposal."
-        )
+def _local_connection(endpoint, model):
     src = urlsplit(endpoint)
     try:
         ip = ipaddress.ip_address(src.hostname or "")
@@ -127,6 +127,16 @@ def local_suggestion(endpoint, model, *, adapter, metric, allowed, evidence_ids,
         raise ScienceError(
             "Use a local model alias containing letters, numbers, dots, dashes or underscores."
         )
+    return http.client.HTTPConnection(str(ip), src.port, timeout=5)
+
+
+def local_suggestion(endpoint, model, *, adapter, metric, allowed, evidence_ids, enabled=False):
+    """Accept one recipe backed by supplied references, never arbitrary flags."""
+    if not enabled:
+        raise ScienceError(
+            "Enable and budget the local provider for this session before requesting a proposal."
+        )
+    connection = _local_connection(endpoint, model)
     if adapter not in {"mlxl3", "mlx-lm", "fixture"} or metric not in {"prefill_tps", "decode_tps"}:
         raise ScienceError("The provider may receive only a supported adapter and metric.")
     supported = [v for v in PREFILL_STEPS if v in allowed]
@@ -153,7 +163,7 @@ def local_suggestion(endpoint, model, *, adapter, metric, allowed, evidence_ids,
         ],
     }
     raw = _read(
-        http.client.HTTPConnection(str(ip), src.port, timeout=5),
+        connection,
         "POST",
         "/v1/chat/completions",
         json.dumps(payload).encode(),

@@ -8,8 +8,10 @@ import json
 import os
 import platform
 import pwd
+import re
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -84,6 +86,17 @@ def enrollment():
     for model in policy.get("models", {}).values():
         _enrolled_input(model, "/Library/MetalLabWorker/Models")
     for contract in policy.get("contracts", {}).values():
+        sources = contract.get("source_roots")
+        if (
+            not isinstance(sources, list)
+            or not 1 <= len(sources) <= 32
+            or any(
+                not isinstance(root, str)
+                or not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*", root)
+                for root in sources
+            )
+        ):
+            raise ScienceError("Enroll explicit source roots for the worker build.")
         tools = contract.get("toolchain", [])
         if not tools or not contract.get("steps") or len(contract["steps"]) > 8:
             raise ScienceError("Enroll a bounded offline build and measurement contract.")
@@ -116,7 +129,7 @@ def worker_capability():
             "controls": list(CONTROLS),
             "contracts": sorted(policy.get("contracts", {})),
         }
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         reason = (
             str(exc) if isinstance(exc, ScienceError) else "The worker enrollment could not be verified."
         )
@@ -302,15 +315,40 @@ def verify_worker(*, timeout=20, cancelled=None):
         _remove_staging(stage)
 
 
-def _stage_tree(repository, revision, destination):
+def _allowed_source(name, roots):
+    item = Path(name)
+    return any(item == Path(root) or Path(root) in item.parents for root in roots)
+
+
+def _stage_tree(repository, revision, destination, roots, deadline, cancelled):
     """Write only verified Git blobs. Never copy worktree metadata, links or untracked inputs."""
     from .snapshots import _tree, git
 
     destination.mkdir(mode=0o750)
     rows = _tree(repository, revision)
-    if sum(row[2] for row in rows) > 512 * 1024**2:
+    ancestors = {str(p) for root in roots for p in Path(root).parents}
+    rows = [
+        row
+        for row in rows
+        if _allowed_source(row[3], roots) or (row[0] == "040000" and row[3] in ancestors)
+    ]
+    if not rows or sum(row[2] for row in rows) > 512 * 1024**2:
         raise ScienceError("The worker source staging budget is 512 MiB per tree.")
-    for mode, oid, _, name in rows:
+    for mode, oid, size, name in rows:
+        if cancelled and cancelled():
+            raise ScienceError("Source staging cancelled.")
+        timeout = _remaining(deadline, 60)
+        parts = Path(name).parts
+        if (
+            size > 16 * 1024**2
+            or any(p.startswith(".") for p in parts)
+            or re.search(r"(?i)(?:^|/)(?:id_rsa|id_ed25519|credentials|secrets?)(?:[./_-]|$)", name)
+            or Path(name).suffix.lower()
+            in {".key", ".pem", ".p12", ".pfx", ".db", ".sqlite", ".log", ".safetensors", ".gguf"}
+        ):
+            raise ScienceError(
+                "The worker source allowlist includes private, oversized or unsupported inputs."
+            )
         dst = destination / name
         if (
             dst.resolve() != dst
@@ -319,10 +357,15 @@ def _stage_tree(repository, revision, destination):
         ):
             raise ScienceError("A source input is outside the approved worker scope.")
         if mode == "040000":
-            dst.mkdir(mode=0o750)
+            dst.mkdir(mode=0o750, parents=True, exist_ok=True)
             dst.chmod(0o750)
         elif mode in {"100644", "100755"}:
-            data = git(repository, "cat-file", "blob", oid).stdout
+            data = git(repository, "cat-file", "blob", oid, timeout=timeout).stdout
+            if b"PRIVATE KEY-----" in data or b"\x00" in data:
+                raise ScienceError(
+                    "Binary files and credential material require removal from the source contract."
+                )
+            dst.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
             if hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest() != oid:
                 raise ScienceError("A source object changed during staging.")
             with dst.open("xb") as stream:
@@ -330,6 +373,33 @@ def _stage_tree(repository, revision, destination):
             dst.chmod(0o550 if mode == "100755" else 0o440)
         else:
             raise ScienceError("The worker requires regular source files without tracked links.")
+
+
+def _verify_model(path, expected, deadline, cancelled):
+    # Hash the enrolled copy through the same manifest algorithm as the
+    # registered baseline, under the global time and cancellation controls.
+    from ..adapters.runner import execute
+
+    if not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected):
+        raise ScienceError("A verified baseline model fingerprint is required.")
+    for item in Path(path).iterdir():
+        if (
+            item.is_symlink()
+            or not item.is_file()
+            or item.name.startswith(".")
+            or item.suffix not in {".safetensors", ".json", ".model", ".tiktoken", ".jinja", ".txt"}
+        ):
+            raise ScienceError("The enrolled model must contain only regular registered data inputs.")
+        _protected(item)
+    code = "import sys; from metallab.adapters import inspect_model; print(inspect_model(sys.argv[1])['fingerprint'])"
+    actual = execute(
+        [sys.executable, "-I", "-c", code, str(path)],
+        timeout=_remaining(deadline, 240),
+        cancelled=cancelled,
+        max_bytes=2048,
+    )
+    if actual.decode().strip() != expected:
+        raise ScienceError("The worker model differs from the frozen baseline manifest.")
 
 
 def run_worker_pair(
@@ -361,11 +431,17 @@ def run_worker_pair(
         raise ScienceError("Enroll this build, validation contract and read-only model before execution.")
     if len(json.dumps(manifest, allow_nan=False).encode()) > 64 * 1024:
         raise ScienceError("The controller measurement manifest exceeds 64 KiB.")
+    source_roots = policy["contracts"][contract]["source_roots"]
+    if not review.get("paths") or not all(_allowed_source(path, source_roots) for path in review["paths"]):
+        raise ScienceError("The edited source must belong to the enrolled build contract.")
     owner, record = _owned(managed_root, snapshot)
     candidate = Path(review["path"])
     if (
         candidate.parent != owner / "candidates"
         or candidate.resolve() != candidate
+        or [candidate.stat().st_dev, candidate.stat().st_ino] != review.get("worktree_identity")
+        or Path(_out(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        != owner / "repository.git"
         or review["base"] != record["commit"]
         or _out(candidate, "rev-parse", "HEAD") != record["commit"]
     ):
@@ -399,6 +475,7 @@ def _run_verified_pair(
     if digest != approved_digest or digest != review["sha256"]:
         raise ScienceError("Explicit approval of the exact staged patch digest is required.")
     candidate_tree = _out(candidate, "write-tree")
+    _verify_model(policy["models"][model], manifest.get("model_fingerprint"), deadline, cancelled)
     proof = verify_worker(timeout=_remaining(deadline, 20), cancelled=cancelled)
     result = {
         "worker": proof,
@@ -412,7 +489,14 @@ def _run_verified_pair(
     for side, tree in (("baseline", record["tree"]), ("candidate", candidate_tree)):
         stage = _new_staging(policy)
         try:
-            _stage_tree(Path(record["repository"]), tree, stage / side)
+            _stage_tree(
+                Path(record["repository"]),
+                tree,
+                stage / side,
+                policy["contracts"][contract]["source_roots"],
+                deadline,
+                cancelled,
+            )
             inputs = stage / "inputs"
             inputs.mkdir(mode=0o750)
             inputs.chmod(0o750)

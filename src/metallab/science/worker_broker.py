@@ -94,11 +94,13 @@ def clean_processes():
 
 def _profile(read_dirs, scratch):
     reads = " ".join("(subpath " + json.dumps(str(p)) + ")" for p in read_dirs)
+    parents = {owner for p in [*read_dirs, scratch] for owner in Path(p).parents}
+    lookup = " ".join("(literal " + json.dumps(str(p)) + ")" for p in sorted(parents))
     return f"""
 (version 1)
 (deny default)
 (allow process-exec* process-fork sysctl-read)
-(allow file-read-metadata)
+(allow file-read-metadata {lookup})
 (allow file-read* {reads})
 (allow file-read* file-write* (subpath {json.dumps(str(scratch))}) (literal "/dev/null"))
 (allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/zero"))
@@ -134,7 +136,7 @@ def sandbox_run(argv, read_dirs, scratch, deadline):
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     paths = [
-        "/System",
+        "/System/Library",
         "/usr/lib",
         "/usr/share",
         "/usr/bin",
@@ -169,7 +171,13 @@ def sandbox_run(argv, read_dirs, scratch, deadline):
                 output.extend(data)
                 if len(output) > MAX_OUTPUT:
                     raise ValueError("The worker exceeded its output limit.")
-        if proc.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
+        # A child may close stdout before exiting. Continue polling the
+        # controller marker until it exits or the deadline is reached.
+        while proc.poll() is None:
+            if time.monotonic() >= deadline or (scratch.parent / "cancel").exists():
+                raise ValueError("The worker step was cancelled or expired.")
+            time.sleep(0.05)
+        if proc.returncode != 0:
             raise ValueError("The sandbox or child command failed.")
         return output.decode("utf-8", "replace")
     finally:

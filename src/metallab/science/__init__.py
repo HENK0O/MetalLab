@@ -2,6 +2,7 @@
 
 from .compare import compare, paired_order
 from .connectors import local_suggestion, public_note
+from .drafting import source_proposal
 from .evidence import index_snapshot, init_evidence, runtime_inventory, search
 from .planner import propose
 from .snapshots import (
@@ -30,6 +31,7 @@ __all__ = [
     "runtime_inventory",
     "search",
     "snapshot",
+    "source_proposal",
     "validate_patch",
     "verify_worker",
     "worker_capability",

@@ -116,9 +116,17 @@ def _owned(managed_root, snap):
     record = json.loads(marker.read_text())
     if record["commit"] != snap.get("commit") or record["id"] != ident:
         raise ScienceError("The registered base revision has changed.")
+    if record.get("repository") != str(directory / "repository.git") or record.get("path") != str(
+        directory / "baseline"
+    ):
+        raise ScienceError("The registered source paths no longer match their owned directory.")
     for name in ("repository.git", "baseline"):
         item = directory / name
         identity_key = "repository_identity" if name == "repository.git" else "baseline_identity"
+        if identity_key not in record:
+            raise ScienceError(
+                "Register this engine revision again to create an inode-verified worktree for new source proposals. Earlier measurements remain readable."
+            )
         if (
             item.resolve() != item
             or not item.is_dir()
@@ -345,7 +353,7 @@ def validate_patch(patch, allowed_paths):
                     raise ScienceError("Patch file headers disagree.")
             parts = PurePosixPath(path).parts
             protected = re.compile(
-                r"(^|[._-])(tests?|benches|benchmarks?|setup|build|conftest|validate|harness|score|conformance)([._-]|$)",
+                r"(^|[._-])(tests?|benches|benchmarks?|bench|setup|build|conftest|validat(?:e|or|ion)s?|harness|scor(?:e|er|ing)|conformance|fixtures?|protocol)([._-]|$)",
                 re.IGNORECASE,
             )
             if (
@@ -382,8 +390,10 @@ def review_patch(snap, managed_root, patch, allowed_paths, job_id):
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", job_id):
         raise ScienceError("Invalid experiment identity.")
     repo = directory / "repository.git"
+    base_modes = {}
     for name in targets:
         mode = _out(repo, "ls-tree", record["commit"], "--", name).split(" ", 1)[0]
+        base_modes[name] = mode
         if mode not in {"100644", "100755"}:
             raise ScienceError("Each changed path must be a regular file tracked at the base commit.")
     candidates = _private_dir(directory / "candidates")
@@ -394,6 +404,10 @@ def review_patch(snap, managed_root, patch, allowed_paths, job_id):
         git(candidate, "apply", "--index", "--check", "--whitespace=nowarn", "-", data=payload)
         git(candidate, "apply", "--index", "--whitespace=nowarn", "-", data=payload)
         actual = git(candidate, "diff", "--cached", "--name-only", "-z").stdout.decode().split("\0")[:-1]
+        for name, mode in base_modes.items():
+            staged = _out(candidate, "ls-files", "--stage", "--", name)
+            if not staged.startswith(mode + " "):
+                raise ScienceError("The patch changed a tracked source file mode.")
         if set(actual) != set(targets):
             raise ScienceError("The staged change differs from the authorized path list.")
     except Exception:

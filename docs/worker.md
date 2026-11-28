@@ -26,6 +26,7 @@ Example policy with illustrative site-owned paths follows. Replace the controlle
   "models": {"approved-model": "/Library/MetalLabWorker/Models/approved-model"},
   "contracts": {
     "text-smoke-v1": {
+      "source_roots": ["mlx_lm", "pyproject.toml", "README.md", "LICENSE"],
       "toolchain": ["/Library/MetalLabWorker/Toolchains/text-v1"],
       "steps": [
         ["/Library/MetalLabWorker/Toolchains/text-v1/build-engine", "{source}", "{scratch}"],
@@ -36,7 +37,7 @@ Example policy with illustrative site-owned paths follows. Replace the controlle
 }
 ```
 
-The controller accepts a patch digest and aliases. The broker resolves the registered argument arrays and substitutes only the four path placeholders above. Build tools must keep caches and target output inside `{scratch}`. The controlled source and manifest directories are read-only. No dependency installation runs during a session.
+The controller accepts a patch digest and aliases. The broker resolves the registered argument arrays and substitutes only the four path placeholders above. Build tools must keep caches and target output inside `{scratch}`. MetalLab stages only the enrolled source roots. Dotfiles, recognized credentials, binary payloads and oversized files require a narrower contract. The enrolled data-only model is rehashed against the frozen baseline fingerprint. The controlled source and manifest directories are read-only. No dependency installation runs during a session.
 
 ## Verification and limits
 

@@ -359,6 +359,8 @@ def test_failed_snapshot_rolls_back(checkout, tmp_path):
 
 
 def test_provider_content_cap():
+    from metallab.science.http_transport import read_response
+
     class Reply:
         status = 200
 
@@ -381,8 +383,8 @@ def test_provider_content_cap():
             self.closed = True
 
     conn = FakeConnection()
-    with pytest.raises(science.ScienceError, match="size"):
-        connectors._read(conn, "GET", "/", None, 20)
+    with pytest.raises(ValueError, match="size"):
+        read_response(conn, "GET", "/", None, 20)
     assert conn.closed
 
 
@@ -426,3 +428,50 @@ def test_activation_needs_runtime_marker_and_null_needs_exact_producer(checkout,
     assert items()["mtp"]["activation"] == "unverified"
     raw["ready"]["runtime_commit"] = "0000000"
     assert not items()
+
+
+def test_worker_source_allowlist_and_staging_cancel(checkout, tmp_path):
+    import time
+
+    snap = science.snapshot(checkout, "HEAD", tmp_path / "managed")
+    repo = Path(snap["repository"])
+    stage = tmp_path / "staged"
+    worker._stage_tree(repo, snap["tree"], stage, ["core.py"], time.monotonic() + 20, None)
+    assert {p.name for p in stage.iterdir()} == {"core.py"}
+    assert (stage / "core.py").stat().st_mode & 0o222 == 0
+    with pytest.raises(science.ScienceError, match="private"):
+        worker._stage_tree(
+            repo, snap["tree"], tmp_path / "hidden", [".secrets"], time.monotonic() + 20, None
+        )
+    with pytest.raises(science.ScienceError, match="cancelled"):
+        worker._stage_tree(
+            repo, snap["tree"], tmp_path / "stopped", ["core.py"], time.monotonic() + 20, lambda: True
+        )
+
+
+def test_worker_profile_restricts_ancestors():
+    from metallab.science.worker_broker import _profile
+
+    profile = _profile(
+        ["/System/Library", "/Library/MetalLabWorker/Models/control"], "/Volumes/MetalLabWorker/job/scratch"
+    )
+    assert '(subpath "/System")' not in profile
+    assert '(literal "/System")' in profile
+    assert "(allow file-read-metadata)" not in profile
+    assert "(allow network" not in profile
+
+
+def test_model_with_different_fingerprint_is_refused(tmp_path, monkeypatch):
+    import time
+
+    from metallab.adapters import runner
+
+    monkeypatch.setattr(worker, "_protected", lambda path: None)
+    monkeypatch.setattr(runner, "execute", lambda *args, **kwargs: b"b" * 64)
+    with pytest.raises(science.ScienceError, match="differs"):
+        worker._verify_model(tmp_path, "a" * 64, time.monotonic() + 10, None)
+    monkeypatch.setattr(runner, "execute", lambda *args, **kwargs: b"a" * 64)
+    worker._verify_model(tmp_path, "a" * 64, time.monotonic() + 10, None)
+    (tmp_path / "ignored.py").write_text("# local executable content")
+    with pytest.raises(science.ScienceError, match="regular registered data"):
+        worker._verify_model(tmp_path, "a" * 64, time.monotonic() + 10, None)

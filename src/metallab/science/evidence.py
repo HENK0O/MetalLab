@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from .snapshots import SOURCE_SUFFIXES, _tree, git
+from .snapshots import SOURCE_SUFFIXES, _owned, _tree, git
 
 VERSION = "symbols-v2"
 SCHEMAS = [
@@ -133,6 +133,8 @@ def index_snapshot(db: sqlite3.Connection, snap: dict):
     if existing and json.loads(existing[0]).get("extractor") == VERSION:
         return json.loads(existing[0])
     repo = Path(snap["repository"])
+    _, checked = _owned(repo.parent.parent.parent, snap)
+    repo = Path(checked["repository"])
     entries = _tree(repo, snap["commit"])
     report = {
         "snapshot_id": snap["id"],

@@ -383,8 +383,16 @@ def _search_anchors(db, snap, region, group, scope):
 def _outcome(text):
     if UNCERTAIN.search(text):
         return "historical uncertainty"
-    if NEG.search(text):
+    cleaned = re.sub(
+        r"\b(?:without|no|sans|aucune?)\s+(?:performance\s+)?(?:regression|régression)s?\b",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if NEG.search(cleaned):
         return "historical negative"
+    if not POS.search(cleaned):
+        return "historical uncertainty"
     return "historical positive"
 
 
@@ -521,6 +529,23 @@ def _runtime(scope, sample, records):
             "The active MTP generation reported its effective depth.",
         )
     stats = raw.get("stats", {})
+    for prefix in ("mtp", "dflash"):
+        accepted = stats.get(prefix + "_accepted_tokens")
+        proposed = stats.get(prefix + "_proposed_tokens")
+        blocks = stats.get(prefix + "_blocks")
+        if (
+            all(type(n) is int for n in (accepted, proposed, blocks))
+            and 0 <= accepted <= proposed
+            and proposed > 0
+            and blocks > 0
+        ):
+            add(
+                "speculation",
+                f"stats.{prefix}_acceptance",
+                {"accepted": accepted, "proposed": proposed, "blocks": blocks},
+                "observed",
+                f"The verifier accepted {accepted} of {proposed} proposed tokens across {blocks} blocks.",
+            )
     if _num(stats.get("cached_prompt_tokens")):
         reused = stats["cached_prompt_tokens"]
         add(
@@ -537,6 +562,23 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
     target = next((a for a in entry["anchors"] if a["kind"] == "implementation"), None)
     if not target or not scope.get("run_id") or not diagnosis["metrics"]:
         return None
+    change = region.change
+    measure = region.measure
+    context = ""
+    if region.key == "speculation":
+        observed = next(
+            (o for o in entry["observations"] if o["source_field"] == "stats.mtp_acceptance"), None
+        )
+        if observed:
+            values = observed["value"]
+            if values["accepted"] / values["proposed"] >= 0.85:
+                change = "Reuse verifier input staging for the dominant verification width, gated by shape and device. Keep the dynamic fallback for all other widths."
+                measure = "Capture verifier input allocation/copy costs by block width before editing. Compare end-to-end decode on high- and low-acceptance prompts, zero/partial acceptance, and exact continuation state."
+                context = (
+                    " "
+                    + observed["reason"]
+                    + " Profile recurrent full-block staging before spending an attempt on rare rollback."
+                )
     sig = fingerprint(
         [
             scope.get("commit"),
@@ -545,13 +587,14 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
             scope.get("workload_id"),
             region.key,
             target["blob"],
-            region.change,
+            change,
         ]
     )
     duplicate = next((p for p in priors if p.get("signature") == sig), None)
     active = entry["activation"]
     status = "review only"
     rationale = f"Inspect the anchored operation in {target['symbol'] or target['path']} during the {region.phase} phase."
+    rationale += context
     if duplicate:
         status = "previously evaluated"
         rationale = "The experiment signature already has a recorded result under this scope."
@@ -580,6 +623,7 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
         10
         + (4 if diagnosis["priority_phase"] == region.phase else 0)
         + (4 if active == "active" else 2 if entry["observations"] else 0)
+        + (3 if scope.get("objective") == region.phase + "_tps" else 0)
         + int(bool(entry["test_coverage"]))
     )
     if region.key in scope.get("goal_topics", set()):
@@ -599,14 +643,14 @@ def _candidate(region, entry, scope, diagnosis, priors, public):
         "rank_score": score,
         "reason": rationale,
         "rationale": rationale,
-        "experiment": region.change,
+        "experiment": change,
         "comparison": {
             "control": f"Current {target['path']} at {target['commit'][:12]}.",
             "candidate": f"Change only the anchored operation in {target['symbol'] or target['path']} after confirming its runtime use.",
             "primary_metric": scope.get("objective") or "decode_tps",
         },
         "operation": target["excerpt"],
-        "validation": region.measure,
+        "validation": measure,
         "falsifier": region.falsifier,
         "guardrails": "Pin the model, revision, chip and workload. Require greedy output parity, a held-out prompt and paired throughput, TTFT and memory gates.",
         "status": status,

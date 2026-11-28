@@ -286,3 +286,15 @@ def test_local_goal_changes_ranking_without_disclosing_free_text(analyzed):
     before = next(h["rank_score"] for h in first["hypotheses"] if h["mechanism"] == "quantized_matmul")
     after = next(h["rank_score"] for h in result["hypotheses"] if h["mechanism"] == "quantized_matmul")
     assert after > before and "SECRET_PRIVATE_OBJECTIVE" not in json.dumps(result)
+
+
+def test_high_acceptance_prefers_common_width_and_keeps_rejection_controls(analyzed):
+    from metallab.science.deep_research import _outcome
+
+    db, snap, scope, sample = analyzed
+    sample["raw"]["stats"].update(mtp_blocks=18, mtp_accepted_tokens=45, mtp_proposed_tokens=46)
+    report = analyze_repository(db, snap, scope=scope, measurement=sample)
+    idea = next(h for h in report["hypotheses"] if h["mechanism"] == "speculation")
+    assert "45 of 46" in idea["reason"] and "dominant verification width" in idea["experiment"]
+    assert "partial acceptance" in idea["validation"]
+    assert _outcome("No regression was seen for QMV.") != "historical negative"

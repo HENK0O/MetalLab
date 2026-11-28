@@ -268,6 +268,21 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             },
         )
 
+    @app.get(prefix + "/investigations/{rid}/summary")
+    def research_summary(rid: str):
+        from .research_agent import summarize_result
+
+        with store.connection() as db:
+            item = store.get(db, rid, "investigations")
+            report_id = item.get("research_data_id")
+            if not report_id:
+                raise Problem("report_pending", "The optimization report is not ready yet.", 404)
+            summary = (item.get("research_summary") or {}).get("result_summary")
+            if summary:
+                return summary
+            artifact = store.get(db, report_id, "artifacts")
+        return summarize_result(json.loads(store.artifact_bytes(artifact)))
+
     @app.post(prefix + "/investigations/{rid}/cancel")
     def cancel_investigation(rid: str):
         from .investigations import cancel

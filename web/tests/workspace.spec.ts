@@ -402,12 +402,13 @@ test("model discovery shows incompatible local weights before any benchmark", as
     await page.getByText("Search a specific folder", { exact: true }).click();
     await page.getByLabel("Model search folder").fill(folder);
     await page.getByRole("button", { name: "Find local models" }).click();
-    await page.getByRole("radio", { name: /local-test/ }).check();
+    const models = page.getByRole("combobox", { name: "Model", exact: true });
+    await expect(models).toHaveValue(/local-test\.gguf$/);
     await expect(
       page.getByText(/GGUF requires a different inference engine/),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Quick benchmark" }),
+      page.getByRole("button", { name: "Find optimizations" }),
     ).toBeDisabled();
   } finally {
     await rm(folder, { recursive: true, force: true });
@@ -564,6 +565,15 @@ test("research shows confirmed stage counts and saves a partial report on reques
     finish_requested_at: "",
     report_status: "",
     report_id: "",
+    research_summary: {
+      result_summary: {
+        headline: "Measure speculative verification cost",
+        proposed: "Profile the target verifier by accepted depth.",
+        why: "The baseline executed 18 speculative blocks.",
+        how_to_test: "Re-run the same prompt and compare exact output tokens.",
+        observed: ["18 speculative blocks executed."],
+      },
+    },
   };
   await page.route("**/api/v1/state", async (route) => {
     await route.fulfill({
@@ -629,8 +639,20 @@ test("research shows confirmed stage counts and saves a partial report on reques
   await expect(
     page.getByRole("heading", { name: "Partial optimization report" }),
   ).toBeVisible();
-  await expect(progress).toHaveAttribute("value", "2");
-  await expect(progress).toHaveAttribute("max", "5");
+  await expect(progress).toBeHidden();
+  await expect(
+    page.getByRole("heading", {
+      name: "Measure speculative verification cost",
+    }),
+  ).toBeVisible();
+  await expect(page.getByText("Proposed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Observed" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "How to test" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("18 speculative blocks executed.", { exact: true }),
+  ).toBeVisible();
   const download = page.getByRole("link", { name: "Download Markdown report" });
   await expect(download).toHaveAttribute("download", /-partial\.md$/);
   const received = page.waitForEvent("download");
@@ -713,9 +735,10 @@ test("connects the engine before research and retains its selected checkout", as
       json: { items: [model], searched: ["/local"], truncated: false },
     }),
   );
+  let profileEngine: string | null = null;
   await page.route("**/api/v1/research-profiles?*", async (route) => {
-    expect(new URL(route.request().url()).searchParams.get("engine_id")).toBe(
-      "connected",
+    profileEngine = new URL(route.request().url()).searchParams.get(
+      "engine_id",
     );
     await route.fulfill({
       json: {
@@ -743,8 +766,21 @@ test("connects the engine before research and retains its selected checkout", as
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
-  const connection = page.getByRole("region", { name: "Engine repository" });
-  await connection.getByRole("button", { name: "Connect repository" }).click();
+  const configuration = page.getByRole("region", {
+    name: "Model configuration",
+  });
+  const models = configuration.getByRole("combobox", {
+    name: "Model",
+    exact: true,
+  });
+  await configuration
+    .getByRole("button", { name: "Find local models" })
+    .click();
+  await models.selectOption(model.path);
+  await configuration
+    .getByRole("button", { name: "Connect repository" })
+    .click();
+  const connection = page.getByRole("dialog", { name: "Engine repository" });
   await connection
     .getByRole("textbox", { name: "Local repository folder" })
     .fill("/local/engine");
@@ -756,10 +792,10 @@ test("connects the engine before research and retains its selected checkout", as
     .getByRole("textbox", { name: "Runtime executable path" })
     .fill("/local/bin/optimized");
   await connection.getByRole("button", { name: "Save connection" }).click();
-  await connection.getByText("Connection details", { exact: true }).click();
+  await expect(connection).toBeHidden();
   await expect(
-    connection.getByText("/local/engine", { exact: true }),
-  ).toBeVisible();
+    configuration.getByRole("button", { name: "Find optimizations" }),
+  ).toBeEnabled();
 
   engines.unshift({
     ...engines[1],
@@ -768,29 +804,22 @@ test("connects the engine before research and retains its selected checkout", as
     runtime: "/local/bin/another",
   });
   await page.reload();
-  await connection.getByText("Connection details", { exact: true }).click();
-  await expect(
-    connection.getByText("/local/engine", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Find local models" }).click();
-  await page.getByRole("radio", { name: /Example checkpoint/ }).check();
+  await configuration
+    .getByRole("button", { name: "Find local models" })
+    .click();
+  await models.selectOption(model.path);
   const launcher = page.getByRole("region", { name: "Optimization agent" });
-  await expect(
-    launcher.getByText("/local/bin/optimized", { exact: true }),
-  ).toBeVisible();
   await expect(
     launcher.getByText("Engine defaults", { exact: true }).first(),
   ).toBeVisible();
-  await expect(
-    launcher.getByText(/runs the executable directly with the engine/),
-  ).toBeVisible();
-  await page.goto(agent.url + "/#setup/prior");
-  await expect(
-    launcher.getByText("/local/bin/optimized", { exact: true }),
-  ).toBeVisible();
-  await launcher
-    .getByRole("button", { name: "Run optimization agent" })
-    .click();
+  expect(profileEngine).toBe("connected");
+  const executable = launcher.getByText("/local/bin/optimized", {
+    exact: true,
+  });
+  await expect(executable).toBeHidden();
+  await launcher.getByText("Configuration", { exact: true }).click();
+  await expect(executable).toBeVisible();
+  await launcher.getByRole("button", { name: "Find optimizations" }).click();
   await expect(page).toHaveURL(/#setup\/new-run$/);
   expect(launch).toMatchObject({
     model_path: model.path,

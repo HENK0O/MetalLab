@@ -1,98 +1,123 @@
-.repository-heading {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 18px 20px;
+.model-configuration,
+.agent-investigation,
+.optimization-result,
+.investigation-history,
+.advanced-setup {
+  max-width: 860px;
 }
-.repository-icon {
+.model-picker > .action-form {
   display: grid;
-  flex: 0 0 36px;
-  height: 36px;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--edge);
-  color: var(--accent);
-  background: var(--accent-bg);
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 12px;
+  align-items: end;
+  padding: 20px 22px 12px;
 }
-.repository-title {
-  flex: 1;
-  min-width: 0;
+.model-picker > .action-form > .form-footer {
+  grid-column: 2;
+  grid-row: 1;
 }
-.repository-title h2,
-.repository-title p,
-.launch-summary p,
-.launch-connection-note p {
-  margin: 0;
+.model-picker .form-footer button {
+  min-height: 38px;
 }
-.repository-title p,
-.launch-summary p,
-.launch-connection-note p,
-.repository-summary details {
+.model-picker select,
+.model-configuration .configuration-row select {
+  appearance: none;
+  min-height: 38px;
+  padding-inline: 10px 29px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) center,
+    calc(100% - 11px) center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+.model-picker > .action-form > .error,
+.model-search-options {
+  grid-column: 1/-1;
+}
+.model-search-options,
+.benchmark-only,
+.configuration-row p,
+.configuration-source > span,
+.model-metadata,
+.model-status {
+  font-size: 0.82rem;
   color: var(--muted);
-  font-size: 0.83rem;
-  line-height: 1.5;
 }
-.repository-title p {
-  margin-top: 3px;
+.model-search-options label {
+  margin-top: 8px;
 }
-.repository-summary,
-.repository-editor {
-  padding: 15px 20px;
-  border-top: 1px solid var(--line);
-}
-.repository-summary {
-  display: grid;
-  gap: 6px;
-}
-.repository-summary > div,
-.repository-commit {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.repository-commit {
-  gap: 4px;
-  color: var(--muted);
-  font: 0.77rem var(--mono, monospace);
-}
-.repository-summary code,
-.launch-summary code {
-  overflow-wrap: anywhere;
-  font-size: 0.78rem;
-}
-.repository-summary summary {
+.model-search-options summary,
+.benchmark-only summary {
   cursor: pointer;
 }
-.repository-editor .action-form {
-  padding: 16px 0 2px;
+.model-metadata,
+.model-status {
+  margin: 0;
+  padding: 0 22px 11px;
+  line-height: 1.5;
 }
-.repository-editor .plan-options {
-  padding: 8px 0;
-  border-bottom: 0;
-}
-.repository-editor .plan-options .fields {
-  margin-bottom: 0;
-}
-.launch-summary {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.launch-summary > div {
-  display: grid;
-  grid-template-rows: auto auto 1fr;
-  gap: 5px;
-}
-.launch-summary > div > span {
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-.launch-connection-note {
-  display: flex;
+.model-configuration .research-launch > .action-form,
+.optimization-progress .research-launch > .action-form {
+  padding: 0 22px 17px;
   gap: 12px;
+}
+.model-configuration-rows {
+  border-block: 1px solid var(--line);
+}
+.configuration-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 13px 0;
+}
+.configuration-row + .configuration-row {
+  border-top: 1px solid var(--line);
+}
+.configuration-row > span,
+.action-form .configuration-row > label {
+  font-size: 0.82rem;
+  color: var(--muted);
+  padding-top: 2px;
+  font-weight: 500;
+}
+.configuration-row > div {
+  min-width: 0;
+}
+.configuration-row strong {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.configuration-row code,
+.configuration-row p {
+  display: block;
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.configuration-row code {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.configuration-row select {
+  max-width: 320px;
+}
+.configuration-source {
+  display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
+}
+.configuration-source > div {
+  min-width: 0;
+}
+.research-launch .launch-options {
+  padding: 4px 0;
+  border: none;
 }
 .launch-options > .fields,
 .launch-options > .disclosure,
@@ -102,42 +127,45 @@
 .launch-options .plan-options {
   border-bottom: 0;
 }
-.optimization-progress .research-launch > .action-form {
-  padding: 20px;
+.benchmark-only {
+  border-top: 1px solid var(--line);
+  padding: 11px 22px;
 }
-.model-results > .research-launch {
-  margin-inline: 20px;
+.benchmark-only .action-form,
+.repository-editor .action-form {
+  padding: 12px 0 0;
 }
-.model-options {
-  max-height: 340px;
-  overflow-y: auto;
+.repository-dialog {
+  width: min(560px, calc(100% - 32px));
+}
+.repository-dialog .repository-editor {
+  padding-top: 15px;
+}
+.repository-dialog .plan-options {
+  padding: 8px 0;
+  border-bottom: 0;
+}
+.repository-dialog .plan-options .fields {
+  margin-bottom: 0;
 }
 .new-investigation {
   margin-bottom: 18px;
 }
 @media (max-width: 640px) {
-  .repository-heading {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 9px;
+  .model-picker > .action-form {
+    padding: 15px 14px 10px;
   }
-  .repository-heading button {
-    grid-column: 2;
-    justify-self: start;
+  .model-configuration .research-launch > .action-form,
+  .optimization-progress .research-launch > .action-form {
+    padding-inline: 14px;
   }
-  .launch-summary {
-    grid-template-columns: minmax(0, 1fr);
+  .model-metadata,
+  .model-status,
+  .benchmark-only {
+    padding-inline: 14px;
   }
-  .model-results > .research-launch {
-    margin-inline: 10px;
+  .configuration-row {
+    grid-template-columns: 70px minmax(0, 1fr);
+    gap: 8px;
   }
-}
-.repository-summary details dl {
-  display: grid;
-  gap: 7px;
-  margin: 10px 0 0;
-}
-.repository-summary details dd {
-  margin: 2px 0 0;
-  color: var(--ink);
 }

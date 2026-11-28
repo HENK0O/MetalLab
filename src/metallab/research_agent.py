@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .investigations import research_progress
+from .science.result_summary import summarize_result
 from .store import Problem, digest, now
 
 PUBLIC_CALLS = 8
@@ -64,6 +65,27 @@ def markdown(report):
         f"Goal: {_text(report['goal'])}",
         f"Report status: **{_text(report.get('status', 'complete'))}**",
         "",
+    ]
+    result = report.get("result_summary") or summarize_result(report)
+    headings += ["## Research result", "", f"**{_text(result['headline'])}**", ""]
+    if result["observed"]:
+        headings += ["### Observed", "", *["- " + _text(fact) for fact in result["observed"]], ""]
+    if result["proposed"]:
+        headings += [
+            "### Proposed",
+            "",
+            _text(result["proposed"]),
+            "",
+            "### Why it surfaced",
+            "",
+            _text(result["why"]),
+            "",
+            "### How to test it",
+            "",
+            _text(result["how_to_test"]),
+            "",
+        ]
+    headings += [
         "## Engine and workload",
         "",
         f"- Adapter: {_text(report['engine']['adapter'])}",
@@ -451,6 +473,7 @@ def execute(lab, item, run, engine, model, workload, check):
             )
         else:
             progress = research_progress(options, "report_ready", label)
+        report["result_summary"] = summarize_result(report)
         text = store.artifact(db, markdown(report).encode(), "optimization-report.md", rid)
         document = store.artifact(db, report, "optimization-report.json", rid)
         store.update(
@@ -464,6 +487,7 @@ def execute(lab, item, run, engine, model, workload, check):
             report_id=text["id"],
             research_data_id=document["id"],
             research_summary={
+                "result_summary": report["result_summary"],
                 "inventory_count": len(local.get("inventory") or []),
                 "hypothesis_count": len(local.get("hypotheses") or []),
                 "source_count": len(public["sources"]),

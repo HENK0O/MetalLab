@@ -1,0 +1,108 @@
+.optimization-result {
+  overflow: hidden;
+}
+
+.optimization-result-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.optimization-result-header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.optimization-result-header .note {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.optimization-result-body {
+  display: grid;
+  gap: 22px;
+  padding: 24px;
+}
+
+.optimization-recommendation {
+  display: grid;
+  gap: 8px;
+  max-width: 66ch;
+}
+
+.optimization-label {
+  color: var(--muted);
+  font-size: 0.81rem;
+  font-weight: 600;
+}
+
+.optimization-label-proposed {
+  color: var(--accent);
+}
+
+.optimization-recommendation h3 {
+  color: var(--ink);
+  font-size: clamp(1.28rem, 2.5vw, 1.65rem);
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+  overflow-wrap: anywhere;
+}
+
+.optimization-recommendation p,
+.optimization-test-plan p,
+.optimization-observed ul {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.optimization-test-plan {
+  margin-top: 6px;
+  padding: 11px 15px;
+  border-left: 2px solid var(--control-line);
+  background: var(--soft);
+}
+
+.optimization-test-plan h4 {
+  margin: 0 0 3px;
+  font-size: 0.86rem;
+}
+
+.optimization-observed {
+  display: grid;
+  gap: 5px;
+  max-width: 66ch;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+
+.optimization-observed ul {
+  padding-left: 1.1em;
+}
+
+.optimization-observed li + li {
+  margin-top: 4px;
+}
+
+.optimization-baseline-note {
+  padding: 0 24px 16px;
+}
+
+.optimization-detail-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 4px 20px 15px;
+}
+
+@media (max-width: 520px) {
+  .optimization-result-header,
+  .optimization-result-body {
+    padding: 16px;
+  }
+}

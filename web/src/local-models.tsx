@@ -1,16 +1,19 @@
-import { ResearchAgentLaunch, ResearchResult } from "./research-agent";
+import { ResearchAgentLaunch } from "./research-agent";
+import { ResearchResult } from "./research-result";
 import { useEngineConnection } from "./engine-connection";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronRight } from "lucide-react";
+import { ActionForm, Empty, Section, Tag, displayDate } from "./components";
 import {
-  ActionForm,
-  Details,
-  Empty,
-  Section,
-  Tag,
-  displayDate,
-} from "./components";
-import { link, list, number, object, string, submit, title } from "./api";
+  link,
+  list,
+  number,
+  object,
+  readable,
+  string,
+  submit,
+  title,
+} from "./api";
 import type { Entry, Refresh, Workspace } from "./api";
 import "./agent-progress.css";
 
@@ -23,7 +26,7 @@ interface DiscoveredModel {
   size_bytes: number | null;
   ready: boolean;
   reason: string;
-  engine_ready: boolean;
+  engine_ready: boolean | null;
   engine_reason: string | null;
 }
 interface SearchResult {
@@ -67,6 +70,30 @@ function modelSize(bytes: number | null) {
     units[scale]
   );
 }
+function registeredModels(workspace: Workspace): DiscoveredModel[] {
+  const seen = new Set<string>();
+  return workspace.models.flatMap((entry) => {
+    const path = string(entry.path);
+    const kind = entry.kind;
+    if (!path || seen.has(path) || (kind !== "mlxl3" && kind !== "mlx-lm"))
+      return [];
+    seen.add(path);
+    return [
+      {
+        path,
+        kind,
+        name: title(entry),
+        source: "Registered model",
+        architecture: string(entry.architecture),
+        size_bytes: null,
+        ready: true,
+        reason: "",
+        engine_ready: null,
+        engine_reason: null,
+      },
+    ];
+  });
+}
 function ModelSearch({
   workspace,
   refresh,
@@ -74,15 +101,24 @@ function ModelSearch({
   workspace: Workspace;
   refresh: Refresh;
 }) {
-  const [search, setSearch] = useState<SearchResult>(),
-    [path, setPath] = useState("");
+  const [search, setSearch] = useState<SearchResult>();
+  const [selectedPath, setPath] = useState("");
+  const models = search?.items ?? registeredModels(workspace);
+  const model =
+    models.find((m) => m.path === selectedPath) ??
+    models.find((m) => m.ready) ??
+    models[0];
   const { resolveEngine } = useEngineConnection();
-  const model = search?.items.find((m) => m.path === path);
   const engine = model && resolveEngine(model.kind);
   const inProgress = workspace.investigations.some((i) =>
     activeStatuses.includes(string(i.status)),
   );
-  const usable = !inProgress && model?.ready && (model.engine_ready || engine);
+  const ready = !!model?.ready && (model.engine_ready !== false || !!engine);
+  const summary =
+    model &&
+    [kindLabel(model.kind), model.architecture, modelSize(model.size_bytes)]
+      .filter(Boolean)
+      .join(" · ");
   async function discover(data: FormData, key: string) {
     const folder = String(data.get("folder") ?? "").trim();
     const response = await submit<SearchResult>(
@@ -91,128 +127,102 @@ function ModelSearch({
       key,
     );
     setSearch(response);
-    setPath("");
+    setPath(model?.path ?? "");
   }
   return (
-    <div className="local-models">
-      <Section
-        title="Local models"
-        detail="Search your Mac for downloaded model weights, then choose a model to investigate."
-      >
+    <section
+      aria-label="Model configuration"
+      className="local-models model-configuration panel"
+    >
+      <div className="model-picker">
         <ActionForm
           button="Find local models"
-          pendingLabel="Searching model folders…"
+          pendingLabel="Searching…"
+          secondary
           onRun={discover}
         >
-          <details className="plan-options">
+          <label>
+            Model
+            <select
+              aria-label="Model"
+              value={model?.path ?? ""}
+              onChange={(e) => setPath(e.target.value)}
+            >
+              {!models.length && <option value="">Choose a local model</option>}
+              {models.map((m) => (
+                <option key={m.path} value={m.path}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <details className="model-search-options">
             <summary>Search a specific folder</summary>
             <label>
               Model search folder
               <input
                 name="folder"
-                placeholder="/path/to/your/models"
                 maxLength={4096}
+                placeholder="/path/to/models"
               />
             </label>
           </details>
         </ActionForm>
-        {search && (
-          <div className="model-results">
-            <p className="padded note" role="status">
-              {search.items.length}{" "}
-              {search.items.length === 1 ? "model" : "models"} found
-              {search.truncated ? " · Search limit reached" : ""}
-            </p>
-            {search.items.length ? (
-              <>
-                <div className="action-form">
-                  <fieldset className="model-options">
-                    <legend>Choose a model</legend>
-                    {search.items.map((item) => (
-                      <label className="model-option" key={item.path}>
-                        <input
-                          type="radio"
-                          name="model_path"
-                          value={item.path}
-                          checked={item.path === path}
-                          onChange={() => {
-                            setPath(item.path);
-                          }}
-                        />
-                        <span className="model-option-copy">
-                          <strong>{item.name}</strong>
-                          <span>
-                            {[
-                              kindLabel(item.kind),
-                              item.architecture,
-                              modelSize(item.size_bytes),
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
-                          <code>{item.path}</code>
-                        </span>
-                      </label>
-                    ))}
-                  </fieldset>
-                  {model &&
-                    (!model.ready || (!model.engine_ready && !engine)) && (
-                      <p className="note model-readiness">
-                        {model.ready ? model.engine_reason : model.reason}
-                      </p>
-                    )}
-                </div>
-                {model?.ready && (
-                  <ResearchAgentLaunch
-                    key={model.path}
-                    workspace={workspace}
-                    modelPath={model.path}
-                    adapter={model.kind}
-                    disabled={inProgress}
-                    refresh={refresh}
-                    onStarted={() => {
-                      setPath("");
-                    }}
-                  />
-                )}
-                <ActionForm
-                  secondary
-                  button="Quick benchmark"
-                  pendingLabel="Starting investigation…"
-                  disabled={!usable}
-                  onRun={async (_, key) => {
-                    if (!model || !usable) return;
-                    const result = await submit<Entry>(
-                      "/investigations",
-                      {
-                        model_path: model.path,
-                        ...(engine ? { engine_id: engine.id } : {}),
-                      },
-                      key,
-                    );
-                    await refresh();
-                    setPath("");
-                    location.hash = link("Setup", result.id);
-                  }}
-                >
-                  {inProgress && (
-                    <p className="note">
-                      An investigation is already in progress.
-                    </p>
-                  )}
-                </ActionForm>
-              </>
-            ) : (
-              <Empty title="No models found">
-                Enter the folder containing your downloaded model weights and
-                search again.
-              </Empty>
-            )}
-            <Details label="Folders searched" value={search.searched} />
-          </div>
+        {model && <p className="model-metadata">{summary}</p>}
+        {search && !models.length && (
+          <p className="model-status" role="status">
+            No local models found. Choose a folder and search again.
+          </p>
         )}
-      </Section>
-    </div>
+        {search?.truncated && (
+          <p className="model-status" role="status">
+            Search limit reached. Choose a more specific folder to see other
+            models.
+          </p>
+        )}
+        {model && !ready && (
+          <p className="model-status" role="status">
+            {model.ready ? model.engine_reason : model.reason}
+          </p>
+        )}
+      </div>
+      <ResearchAgentLaunch
+        key={model?.path ?? "no-model"}
+        workspace={workspace}
+        modelPath={model?.path ?? ""}
+        adapter={model?.kind ?? ""}
+        canRun={ready}
+        disabled={inProgress}
+        refresh={refresh}
+      />
+      <details className="benchmark-only">
+        <summary>Benchmark only</summary>
+        <ActionForm
+          secondary
+          button="Quick benchmark"
+          pendingLabel="Starting benchmark…"
+          disabled={!ready || inProgress}
+          onRun={async (_, key) => {
+            if (!model || !ready) return;
+            const result = await submit<Entry>(
+              "/investigations",
+              {
+                model_path: model.path,
+                ...(engine ? { engine_id: engine.id } : {}),
+              },
+              key,
+            );
+            await refresh();
+            location.hash = link("Setup", result.id);
+          }}
+        >
+          <p className="note">
+            Measure a controlled baseline and screen an eligible configuration
+            change.
+          </p>
+        </ActionForm>
+      </details>
+    </section>
   );
 }
 function BaselineMetrics({ run }: { run: Entry }) {
@@ -323,27 +333,33 @@ const measurementPhases: Record<string, { label: string; message: string }> = {
   },
 };
 
+function modelWasLoaded(job?: Entry, run?: Entry) {
+  return (
+    Boolean(string(job?.model_loaded_at)) ||
+    ["model_ready", "generating", "saving_measurement"].includes(
+      string(job?.measurement_phase),
+    ) ||
+    (run?.fixture !== true &&
+      list(run?.samples).some((sample) => {
+        const metrics = object(object(sample).metrics);
+        return (
+          number(metrics.load_ms) !== undefined ||
+          number(metrics.prefill_tps) !== undefined
+        );
+      }))
+  );
+}
+
 function investigationProgress(
   investigation: Entry,
   workspace: Workspace,
+  job?: Entry,
+  run?: Entry,
 ): { label: string; message: string; load?: string } {
   const status = string(investigation.status, "queued");
-  const job = workspace.jobs.find(
-    (j) => j.id === investigation.baseline_job_id,
-  );
-  const run = workspace.runs.find((r) => r.id === investigation.run_id);
   const jobStatus = string(job?.status, string(run?.status));
   const phase = string(job?.measurement_phase);
-  const ready =
-    !!string(job?.model_loaded_at) ||
-    ["model_ready", "generating", "saving_measurement"].includes(phase) ||
-    list(run?.samples).some((sample) => {
-      const sampleMetrics = object(object(sample).metrics);
-      return (
-        number(sampleMetrics.load_ms) !== undefined ||
-        number(sampleMetrics.prefill_tps) !== undefined
-      );
-    });
+  const ready = modelWasLoaded(job, run);
   const endedEarly = (state: string) =>
     ["failed", "cancelled", "interrupted"].includes(state);
   if (status === "stopped") {
@@ -432,67 +448,135 @@ function stageCounts(raw: unknown) {
     : undefined;
 }
 
+const researchPhaseLabels: Record<string, string> = {
+  preparing: "Preparing inputs",
+  source_review: "Reviewing engine source",
+  public_research: "Searching public sources",
+  local_provider: "Consulting the local model",
+  writing_report: "Writing the report",
+};
+
 function AgentProgress({
   investigation,
-  fallback,
-  active,
+  progress,
+  job,
+  run,
   refresh,
 }: {
   investigation: Entry;
-  fallback: string;
-  active: boolean;
+  progress: ReturnType<typeof investigationProgress>;
+  job?: Entry;
+  run?: Entry;
   refresh: Refresh;
 }) {
   const stage = object(investigation.research_progress);
   const steps = stageCounts(stage);
   const work = stageCounts(stage.work);
-  const finishing = active && Boolean(investigation.finish_requested_at);
-  let label = fallback;
-  if (finishing) {
-    label = "Finishing the investigation and saving the partial report.";
-  } else if (active) {
-    label = string(stage.label, fallback);
+  const state = string(investigation.status);
+  const phase = string(stage.phase);
+  const finishing = Boolean(investigation.finish_requested_at);
+  const benchmarkState = string(job?.status, string(run?.status));
+  const benchmarkPhase = string(job?.measurement_phase);
+  const fixture = run?.fixture === true;
+  const measured =
+    run?.status === "completed" &&
+    (list(run.samples).length > 0 ||
+      Object.keys(object(run.metrics)).length > 0);
+  const baselineActive =
+    state === "benchmarking" &&
+    ["preparing", "running", "validating"].includes(benchmarkState);
+  const baselinePhase = state === "benchmarking";
+  const baselineWaiting =
+    ["queued", "preparing"].includes(state) ||
+    benchmarkState === "queued" ||
+    (baselinePhase && !benchmarkState);
+  let modelStatus = "Load unconfirmed";
+  let measureStatus = "No measurement recorded";
+  if (baselineWaiting) {
+    modelStatus = "Waiting";
+    measureStatus = "Waiting";
+  } else if (baselineActive) {
+    modelStatus =
+      benchmarkPhase === "loading_model" ? "Loading" : "Awaiting confirmation";
+    measureStatus = "In progress";
+  } else if (["failed", "cancelled", "interrupted"].includes(benchmarkState)) {
+    measureStatus = readable(benchmarkState);
   }
+  if (modelWasLoaded(job, run)) modelStatus = "Load confirmed";
+  if (measured) measureStatus = "Measured";
+  if (fixture) {
+    modelStatus = "Synthetic run";
+    measureStatus = "Synthetic run";
+  }
+  const stageTitle = finishing
+    ? "Saving partial report"
+    : state === "queued"
+      ? "Waiting to start"
+      : baselinePhase
+        ? progress.label
+        : (researchPhaseLabels[phase] ??
+          researchPhaseLabels[state] ??
+          "Reviewing evidence");
+  const stageDetail = finishing
+    ? "The report will include the findings collected so far."
+    : baselinePhase
+      ? progress.message
+      : string(stage.label, progress.message);
   return (
     <div className="agent-progress">
-      <div className="agent-progress-caption">
-        <p role="status">{label}</p>
-        {steps && (
-          <span className="note">
-            {steps.completed} of {steps.total} stages complete
-          </span>
+      <h2>{title(investigation)}</h2>
+      <div className="agent-progress-stage" role="status" aria-atomic="true">
+        <h3>{stageTitle}</h3>
+        {stageDetail && stageDetail !== stageTitle + "." && (
+          <p>{stageDetail}</p>
         )}
       </div>
-      <progress
-        className="agent-progress-bar"
-        aria-label="Research stages completed"
-        max={steps?.total ?? 1}
-        value={steps?.completed}
+      {steps && (
+        <div className="agent-progress-counts">
+          <progress
+            className="agent-progress-bar"
+            aria-label="Research stages completed"
+            max={steps.total}
+            value={steps.completed}
+          />
+          <div className="agent-progress-caption">
+            <span>
+              {steps.completed} of {steps.total} stages complete
+            </span>
+            {work && (
+              <span>
+                {work.completed} of {work.total} checks in this stage
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      <dl className="agent-progress-evidence">
+        <div>
+          <dt>Model</dt>
+          <dd>{modelStatus}</dd>
+        </div>
+        <div>
+          <dt>Baseline</dt>
+          <dd>{measureStatus}</dd>
+        </div>
+      </dl>
+      <ActionForm
+        disabled={finishing}
+        button={finishing ? "Saving partial report…" : "Stop and save report"}
+        pendingLabel="Requesting partial report…"
+        onRun={async (_, key) => {
+          await submit(
+            "/investigations/" +
+              encodeURIComponent(investigation.id) +
+              "/finish",
+            {},
+            key,
+          );
+          location.hash = link("Setup", investigation.id);
+          await refresh();
+        }}
       />
-      {work && active && !finishing && (
-        <p className="note">
-          {work.completed} of {work.total} checks in this stage
-        </p>
-      )}
-      {active && (
-        <ActionForm
-          secondary
-          disabled={finishing}
-          button={finishing ? "Saving partial report…" : "Stop and save report"}
-          pendingLabel="Requesting partial report…"
-          onRun={async (_, key) => {
-            await submit(
-              "/investigations/" +
-                encodeURIComponent(investigation.id) +
-                "/finish",
-              {},
-              key,
-            );
-            location.hash = link("Setup", investigation.id);
-            await refresh();
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -509,10 +593,12 @@ function Investigation({
   const state = string(investigation.status, "queued"),
     active = activeStatuses.includes(state),
     findings = list(investigation.findings).map(object);
-  const progress = investigationProgress(investigation, workspace);
+  const job = workspace.jobs.find(
+    (j) => j.id === investigation.baseline_job_id,
+  );
   const run = workspace.runs.find((r) => r.id === investigation.run_id);
+  const progress = investigationProgress(investigation, workspace, job, run);
   const research = !!investigation.research;
-  const finishing = active && Boolean(investigation.finish_requested_at);
   const agentBusy = workspace.investigations.some((i) =>
     activeStatuses.includes(string(i.status)),
   );
@@ -557,28 +643,61 @@ function Investigation({
       <p>{string(finding.summary)}</p>
     </article>
   ));
+  const baselineReason = ["failed", "cancelled", "interrupted"].includes(
+    string(run?.status, string(job?.status)),
+  )
+    ? string(run?.reason, string(job?.reason))
+    : "";
+  const baselineDetails = (run ||
+    typeof investigation.engine_id === "string") && (
+    <details className="disclosure agent-progress-details">
+      <summary>
+        <ChevronRight size={15} aria-hidden />
+        Baseline and runtime details
+      </summary>
+      <div className="padded">
+        {baselineReason && <p className="note">{baselineReason}</p>}
+        {links}
+      </div>
+      {measurement}
+      {findingRows}
+    </details>
+  );
+  if (research && active) {
+    return (
+      <div className="optimization-progress">
+        <section
+          className="panel agent-investigation"
+          aria-label="Investigation progress"
+        >
+          <AgentProgress
+            investigation={investigation}
+            progress={progress}
+            job={job}
+            run={run}
+            refresh={refresh}
+          />
+          {baselineDetails}
+        </section>
+      </div>
+    );
+  }
+  if (research && investigation.report_id) {
+    return <ResearchResult item={investigation} baseline={run} />;
+  }
   return (
     <div className="optimization-progress">
       <Section
         title={active ? "Investigation progress" : "Investigation results"}
-        action={<Tag value={finishing ? "Finishing" : progress.label} />}
+        action={<Tag value={progress.label} />}
       >
         <div className="padded">
           <h3>{title(investigation)}</h3>
           <p className="note">{displayDate(investigation.created_at)}</p>
-          {research && (active || state === "stopped") ? (
-            <AgentProgress
-              investigation={investigation}
-              fallback={progress.message}
-              active={active}
-              refresh={refresh}
-            />
-          ) : (
-            <div role="status">
-              <p>{progress.message}</p>
-              {progress.load && <p>{progress.load}</p>}
-            </div>
-          )}
+          <div role="status">
+            <p>{progress.message}</p>
+            {progress.load && <p>{progress.load}</p>}
+          </div>
           {active && !research && (
             <ActionForm
               secondary
@@ -598,17 +717,7 @@ function Investigation({
           {!research && links}
         </div>
         {!research && measurement}
-        {research && (!active || Boolean(investigation.report_id)) && (
-          <ResearchResult item={investigation} baseline={run} />
-        )}
-        {research && (run || typeof investigation.engine_id === "string") && (
-          <details className="disclosure">
-            <summary>Baseline and runtime evidence</summary>
-            <div className="padded">{links}</div>
-            {measurement}
-            {findingRows}
-          </details>
-        )}
+        {research && baselineDetails}
         {!active &&
           !research &&
           typeof investigation.model_path === "string" && (
@@ -693,17 +802,18 @@ export function LocalModels({
       />
     </div>
   );
-  const history = investigations
-    .filter((i) => i.id !== (isActive || selected ? current?.id : undefined))
-    .map((item) => (
-      <div className="list-row" key={item.id}>
-        <a href={link("Setup", item.id)}>
-          {title(item)} <ChevronRight size={13} />
-        </a>
-        <span>{displayDate(item.created_at)}</span>
-        <Tag value={investigationProgress(item, workspace).label} />
-      </div>
-    ));
+  const showSetup = !selected && !isActive;
+  const history = showSetup
+    ? investigations.map((item) => (
+        <div className="list-row" key={item.id}>
+          <a href={link("Setup", item.id)}>
+            {title(item)} <ChevronRight size={13} />
+          </a>
+          <span>{displayDate(item.created_at)}</span>
+          <Tag value={investigationProgress(item, workspace).label} />
+        </div>
+      ))
+    : [];
   return (
     <>
       {(selected || isActive) && result}
@@ -712,7 +822,7 @@ export function LocalModels({
           New investigation
         </a>
       )}
-      {!selected && !isActive && !workspace.fixture && (
+      {showSetup && !workspace.fixture && (
         <ModelSearch key="search" workspace={workspace} refresh={refresh} />
       )}
       {selected && !current && (
@@ -721,15 +831,17 @@ export function LocalModels({
         </Empty>
       )}
       {history.length > 0 && (
-        <Section title="Recent investigations">
-          {history.slice(0, 3)}
-          {history.length > 3 && (
-            <details className="disclosure">
-              <summary>Older investigations</summary>
-              {history.slice(3)}
-            </details>
-          )}
-        </Section>
+        <div className="investigation-history">
+          <Section title="Recent investigations">
+            {history.slice(0, 3)}
+            {history.length > 3 && (
+              <details className="disclosure">
+                <summary>Older investigations</summary>
+                {history.slice(3)}
+              </details>
+            )}
+          </Section>
+        </div>
       )}
     </>
   );

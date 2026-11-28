@@ -418,6 +418,20 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
     assert "# MetalLab optimization investigation" in markdown.text
     assert snapshot["commit"] in markdown.text and "private workload text" not in markdown.text
     config = client.get(f"/api/v1/investigations/{rid}/report?format=json").json()
+    assert config["result_summary"] == detail["research_summary"]["result_summary"]
+    assert "## Research result" in markdown.text and config["result_summary"]["headline"]
+    summary = client.get(f"/api/v1/investigations/{rid}/summary").json()
+    assert summary == detail["research_summary"]["result_summary"] == config["result_summary"]
+    assert summary["headline"]
+    assert summary["baseline_id"] == config["baseline"]["id"]
+    if ending == "complete":
+        # Reports made before the result screen was introduced can still be summarized.
+        config.pop("result_summary")
+        prior = {key: value for key, value in detail["research_summary"].items() if key != "result_summary"}
+        with lab.s.transaction() as db:
+            legacy = lab.s.artifact(db, config, "legacy-report.json", rid)
+            lab.s.update(db, rid, research_data_id=legacy["id"], research_summary=prior)
+        assert client.get(f"/api/v1/investigations/{rid}/summary").json() == summary
     if stopped_early:
         progress = detail["research_progress"]
         assert detail["report_status"] == config["status"] == "partial"

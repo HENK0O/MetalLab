@@ -1,7 +1,34 @@
 .agent-progress {
   display: grid;
-  gap: 9px;
-  padding: 12px 0 4px;
+  gap: 20px;
+  padding: clamp(18px, 4vw, 32px);
+  overflow-wrap: anywhere;
+}
+
+.agent-progress h2 {
+  font-size: clamp(1.15rem, 3vw, 1.55rem);
+  line-height: 1.25;
+}
+
+.agent-progress-stage h3 {
+  font-size: 1rem;
+}
+
+.agent-progress-stage p,
+.agent-progress-caption,
+.agent-progress-evidence dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.agent-progress-stage p {
+  margin-top: 4px;
+}
+
+.agent-progress-counts {
+  display: grid;
+  gap: 8px;
 }
 
 .agent-progress-caption {
@@ -12,20 +39,32 @@
   gap: 5px 16px;
 }
 
-.agent-progress-caption p {
-  font-weight: 550;
-}
-
-.agent-progress-caption .note {
-  flex-shrink: 0;
-}
-
 .agent-progress-bar {
   width: 100%;
-  height: 8px;
+  height: 6px;
   accent-color: var(--accent);
 }
 
-.agent-research-result {
+.agent-progress-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  gap: 12px 20px;
+  margin: 0;
   border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.agent-progress-evidence dd {
+  margin: 2px 0 0;
+  font-size: 0.88rem;
+  font-weight: 550;
+}
+
+.agent-investigation .agent-progress .action-form {
+  padding: 0;
+}
+
+.agent-progress-details summary {
+  padding-inline: clamp(18px, 4vw, 32px);
+  min-height: 43px;
 }

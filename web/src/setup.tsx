@@ -240,14 +240,14 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
   };
   return (
     <>
-      <Heading
-        title="Workspace setup"
-        description={
-          w.fixture
-            ? "Manage the synthetic fixture workspace."
-            : "Find and test optimizations for a model on your Mac."
-        }
-      />
+      {!selected && (
+        <Heading
+          title="Workspace setup"
+          description={
+            w.fixture ? "Manage the synthetic fixture workspace." : undefined
+          }
+        />
+      )}
       <EngineConnections
         key={string(w.settings.workspace)}
         workspace={w}
@@ -255,133 +255,135 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
       >
         <LocalModels workspace={w} refresh={refresh} selected={selected} />
       </EngineConnections>
-      <details className="advanced-setup panel">
-        <summary className="panel-header">
-          <strong>Advanced setup</strong>
-        </summary>
-        <div className="padded">
-          <div className="setup-steps">
-            {["Engine", "Model", "Workload"].map((name, i) => (
-              <button
-                key={name}
-                className={name === tab ? "selected" : ""}
-                onClick={() => setTab(name)}
-                aria-pressed={tab === name}
+      {!selected && (
+        <details className="advanced-setup panel">
+          <summary className="panel-header">
+            <strong>Advanced setup</strong>
+          </summary>
+          <div className="padded">
+            <div className="setup-steps">
+              {["Engine", "Model", "Workload"].map((name, i) => (
+                <button
+                  key={name}
+                  className={name === tab ? "selected" : ""}
+                  onClick={() => setTab(name)}
+                  aria-pressed={tab === name}
+                >
+                  <span className="step-number">
+                    {totals[i] > 0 ? <Check size={16} /> : i + 1}
+                  </span>
+                  <div>
+                    <strong>{name}</strong>
+                    <small>{totals[i]} registered</small>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {tab === "Engine" && (
+              <Section
+                title="Engine checkout"
+                detail="Register the committed revision you trust to execute locally."
               >
-                <span className="step-number">
-                  {totals[i] > 0 ? <Check size={16} /> : i + 1}
-                </span>
-                <div>
-                  <strong>{name}</strong>
-                  <small>{totals[i]} registered</small>
-                </div>
-              </button>
-            ))}
+                <ActionForm
+                  button="Register engine"
+                  success="Engine registered"
+                  onRun={(d, k) => fields("/engines", d, k)}
+                >
+                  <div className="fields">
+                    <label>
+                      Adapter
+                      <select name="adapter">
+                        <option value="mlxl3">MLXL3</option>
+                        <option value="mlx-lm">MLX-LM</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>
+                    Local checkout path
+                    <input name="path" placeholder="/path/to/engine" required />
+                  </label>
+                  <details className="plan-options">
+                    <summary>Revision and executable options</summary>
+                    <label>
+                      Git revision
+                      <input
+                        name="revision"
+                        defaultValue="HEAD"
+                        placeholder="HEAD"
+                      />
+                    </label>
+                    <label>
+                      Executable path <small>optional</small>
+                      <input
+                        name="executable"
+                        placeholder="/path/to/trusted/executable"
+                      />
+                    </label>
+                  </details>
+                  <p className="note">
+                    <FolderGit2 size={15} aria-hidden />
+                    MetalLab snapshots the selected commit. Uncommitted changes
+                    stay in your checkout.
+                  </p>
+                </ActionForm>
+                <Registry rows={w.engines} label="Registered engines" />
+              </Section>
+            )}
+            {tab === "Model" && (
+              <Section
+                title="Local model"
+                detail="Choose a directory containing the model configuration, tokenizer, and weights."
+              >
+                <ActionForm
+                  button="Register model"
+                  success="Model registered"
+                  onRun={(d, k) => fields("/models", d, k)}
+                >
+                  <label>
+                    Model directory
+                    <input name="path" placeholder="/path/to/model" required />
+                  </label>
+                </ActionForm>
+                <Registry rows={w.models} label="Registered models" />
+              </Section>
+            )}
+            {tab === "Workload" && (
+              <Section
+                title="Generation workload"
+                detail="Use a fixed prompt, output limit, and seed for reproducible comparisons."
+              >
+                <WorkloadForm models={w.models} refresh={refresh} />
+                <Registry rows={w.workloads} label="Registered workloads" />
+              </Section>
+            )}
+            {!w.fixture && totals.every((n) => n === 0) && (
+              <Section
+                title="Fixture workspace"
+                detail="Explore the workflow with deterministic synthetic measurements. No model weights are required."
+              >
+                <ActionForm
+                  secondary
+                  button="Load fixture workspace"
+                  onRun={async (_, key) => {
+                    await submit("/fixture", {}, key);
+                    await refresh();
+                    location.hash = link("Runs");
+                  }}
+                >
+                  <span className="note">
+                    <FlaskConical size={16} />
+                    Fixture data is labeled throughout the workspace.
+                  </span>
+                </ActionForm>
+              </Section>
+            )}
+            {totals.every((n) => n > 0) && (
+              <a href={link("Runs")} className="secondary">
+                Open runs
+              </a>
+            )}
           </div>
-          {tab === "Engine" && (
-            <Section
-              title="Engine checkout"
-              detail="Register the committed revision you trust to execute locally."
-            >
-              <ActionForm
-                button="Register engine"
-                success="Engine registered"
-                onRun={(d, k) => fields("/engines", d, k)}
-              >
-                <div className="fields">
-                  <label>
-                    Adapter
-                    <select name="adapter">
-                      <option value="mlxl3">MLXL3</option>
-                      <option value="mlx-lm">MLX-LM</option>
-                    </select>
-                  </label>
-                </div>
-                <label>
-                  Local checkout path
-                  <input name="path" placeholder="/path/to/engine" required />
-                </label>
-                <details className="plan-options">
-                  <summary>Revision and executable options</summary>
-                  <label>
-                    Git revision
-                    <input
-                      name="revision"
-                      defaultValue="HEAD"
-                      placeholder="HEAD"
-                    />
-                  </label>
-                  <label>
-                    Executable path <small>optional</small>
-                    <input
-                      name="executable"
-                      placeholder="/path/to/trusted/executable"
-                    />
-                  </label>
-                </details>
-                <p className="note">
-                  <FolderGit2 size={15} aria-hidden />
-                  MetalLab snapshots the selected commit. Uncommitted changes
-                  stay in your checkout.
-                </p>
-              </ActionForm>
-              <Registry rows={w.engines} label="Registered engines" />
-            </Section>
-          )}
-          {tab === "Model" && (
-            <Section
-              title="Local model"
-              detail="Choose a directory containing the model configuration, tokenizer, and weights."
-            >
-              <ActionForm
-                button="Register model"
-                success="Model registered"
-                onRun={(d, k) => fields("/models", d, k)}
-              >
-                <label>
-                  Model directory
-                  <input name="path" placeholder="/path/to/model" required />
-                </label>
-              </ActionForm>
-              <Registry rows={w.models} label="Registered models" />
-            </Section>
-          )}
-          {tab === "Workload" && (
-            <Section
-              title="Generation workload"
-              detail="Use a fixed prompt, output limit, and seed for reproducible comparisons."
-            >
-              <WorkloadForm models={w.models} refresh={refresh} />
-              <Registry rows={w.workloads} label="Registered workloads" />
-            </Section>
-          )}
-        </div>
-      </details>
-      {!w.fixture && totals.every((n) => n === 0) && (
-        <Section
-          title="Fixture workspace"
-          detail="Explore the workflow with deterministic synthetic measurements. No model weights are required."
-        >
-          <ActionForm
-            secondary
-            button="Load fixture workspace"
-            onRun={async (_, key) => {
-              await submit("/fixture", {}, key);
-              await refresh();
-              location.hash = link("Runs");
-            }}
-          >
-            <span className="note">
-              <FlaskConical size={16} />
-              Fixture data is labeled throughout the workspace.
-            </span>
-          </ActionForm>
-        </Section>
-      )}
-      {totals.every((n) => n > 0) && (
-        <a href={link("Runs")} className="primary">
-          Open runs
-        </a>
+        </details>
       )}
     </>
   );

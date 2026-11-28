@@ -17,7 +17,7 @@ npm --prefix web run build
 uv run metallab serve --open
 ```
 
-Open **Setup**, use **Connect repository** to pin the engine source, then use **Find local models** to choose a checkpoint. Select **Run optimization agent** to measure the selected executable and profile, inspect the source, and generate a research report. The progress view shows the current work and offers **Stop and save report** to export the findings collected so far.
+Open **Setup** and choose a checkpoint under **Model configuration**. Use **Find local models** to discover one. Check the runtime, profile and repository together, then select **Find optimizations**. The progress view reports the current work and offers **Stop and save report**. The result explains the first experiment to try and links to the full report.
 
 Select **Load fixture workspace** in a separate workspace to try a synthetic baseline. After installation, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
 

@@ -190,6 +190,7 @@ export function Choice({
   );
 }
 export function ActionForm({
+  id,
   onRun,
   children,
   button,
@@ -198,6 +199,7 @@ export function ActionForm({
   secondary,
   success,
 }: {
+  id?: string;
   onRun: (data: FormData, key: string) => Promise<unknown>;
   children?: ReactNode;
   button: string;
@@ -232,6 +234,7 @@ export function ActionForm({
   }
   return (
     <form
+      id={id}
       onSubmit={run}
       className="action-form"
       onChange={() => {

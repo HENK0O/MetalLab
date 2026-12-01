@@ -123,7 +123,7 @@ class Lab:
         self.ensure_real(db)
         return self.s.add(db, "models", self.prepare_model(params["path"]))
 
-    def baseline(self, db, inputs, *, investigation_id=None, runtime_profile=None):
+    def baseline(self, db, inputs, *, investigation_id=None, runtime_profile=None, repeat_run_id=None):
         engine, model, workload = (
             self.s.get(db, inputs[k], kind)
             for k, kind in (("engine_id", "engines"), ("model_id", "models"), ("workload_id", "workloads"))
@@ -136,6 +136,7 @@ class Lab:
             "runs",
             {
                 **inputs,
+                **({"repeat_run_id": repeat_run_id} if repeat_run_id else {}),
                 "name": workload["name"],
                 "fixture": fixture,
                 "status": "queued",
@@ -143,10 +144,24 @@ class Lab:
                 "investigation_id": investigation_id,
                 **({"runtime_profile": runtime_profile} if runtime_profile else {}),
             },
-            {**inputs, **({"investigation": investigation_id} if investigation_id else {})},
+            {
+                **inputs,
+                **({"investigation": investigation_id} if investigation_id else {}),
+                **({"repeat_of": repeat_run_id} if repeat_run_id else {}),
+            },
         )
         job = self.job(db, "baseline", run["id"])
         return self.s.update(db, job["id"], run_id=run["id"])
+
+    def repeat_baseline(self, db, rid):
+        run = self.check_baseline(db, rid)
+        profile = run.get("runtime_profile") or (run.get("manifest") or {}).get("runtime_profile")
+        return self.baseline(
+            db,
+            {key: run[key] for key in ("engine_id", "model_id", "workload_id")},
+            runtime_profile=profile,
+            repeat_run_id=rid,
+        )
 
     def check_baseline(self, db, rid):
         run = self.s.get(db, rid, "runs")

@@ -1,0 +1,486 @@
+diff --git a/native/src/qwen4.rs b/native/src/qwen4.rs
+index 7aef347f470a21b3894b7b872cd4f6a6246aa0dd..299ab93a198aa36f0d5c0b50e1daec14f9376dcc 100644
+--- a/native/src/qwen4.rs
++++ b/native/src/qwen4.rs
+@@ -4505,3 +4505,6 @@ mod hc_row_oracle;
+ 
+ #[cfg(test)]
+ mod direct_gdn_oracle;
++
++#[cfg(all(test, feature = "chat"))]
++mod qsa_replay;
+diff --git a/native/src/qwen4/direct_gdn_oracle.rs b/native/src/qwen4/direct_gdn_oracle.rs
+index 7a0bb1fb5825aa64dd5578eacf9c737922854450..84eeb193f0d1f12e22ec9eaa22ac637a0d964171 100644
+--- a/native/src/qwen4/direct_gdn_oracle.rs
++++ b/native/src/qwen4/direct_gdn_oracle.rs
+@@ -228,6 +228,195 @@ fn qsa_index_boundaries_and_cache() -> Result<()> {
+     Ok(())
+ }
+ 
++#[test]
++#[ignore = "physical MLX Metal sparse QSA selector and attention parity"]
++fn sparse_qsa_gpu_positions_match_host_kv_and_attention() -> Result<()> {
++    fn half_equal(host: &Array, gpu: &Array, shape: &[i32], label: &str) -> Result<()> {
++        ensure!(
++            host.shape() == shape && gpu.shape() == shape,
++            "{label} shape"
++        );
++        ensure!(
++            host.dtype() == Dtype::Float16 && gpu.dtype() == Dtype::Float16,
++            "{label} dtype"
++        );
++        let elements: usize = shape.iter().map(|&dim| dim as usize).product();
++        let bytes = host.to_bytes()?;
++        ensure!(elements > 0 && bytes.len() == 2 * elements, "{label} size");
++        ensure!(bytes == gpu.to_bytes()?, "{label} bits");
++        ensure!(
++            gpu.astype(Dtype::Float32)?
++                .to_f32()?
++                .into_iter()
++                .all(f32::is_finite),
++            "{label} finiteness"
++        );
++        Ok(())
++    }
++
++    let model_max = i32::try_from(crate::flash_support::FLASH_MAX_CONTEXT)?;
++    let cases = [
++        (2052, 0),
++        (2052, 1),
++        (2053, 2),
++        (2054, 0),
++        (2055, 1),
++        (4096, 0),
++        (4100, 2),
++        (model_max - 1, 2),
++        (model_max, 0),
++    ];
++    let boundary = Array::zeros_dtype(&[512], Dtype::Float32)?;
++    let boundary_reads = Array::host_readbacks_for_test();
++    for gpu in [false, true] {
++        ensure!(
++            Qsa::sparse_positions(&boundary, 2051, gpu).is_err(),
++            "2051 tokens must take the dense route"
++        );
++    }
++    ensure!(Array::host_readbacks_for_test() == boundary_reads);
++
++    let query_values = (0..24 * 256)
++        .map(|i| ((i * 7 % 37) - 18) as f32 / 128.0)
++        .collect::<Vec<_>>();
++    let query = Array::from_f32(&query_values, &[1, 24, 1, 256])?.astype(Dtype::Float16)?;
++    let mut positions_checked = 0;
++    for (length, pattern) in cases {
++        let blocks = length / 4;
++        let scores = (0..blocks)
++            .map(|block| match pattern {
++                0 => 0.0,
++                1 => (blocks - block) as f32,
++                _ => ((block * 257 + 31) % 83 - 41) as f32,
++            })
++            .collect::<Vec<_>>();
++        let reduced = Array::from_f32(&scores, &[blocks])?;
++
++        // Stable CPU ordering of equal scores determines which IDs survive at the cutoff.
++        let mut ranked = (0..blocks as u32).collect::<Vec<_>>();
++        ranked.sort_by(|&a, &b| scores[a as usize].total_cmp(&scores[b as usize]));
++        let kept = &mut ranked[blocks as usize - 512..];
++        kept.sort_unstable();
++        let expected = kept
++            .iter()
++            .flat_map(|block| block * 4..block * 4 + 4)
++            .chain((blocks * 4) as u32..length as u32)
++            .collect::<Vec<_>>();
++        let rows = 2048 + length % 4;
++        ensure!(expected.len() == rows as usize);
++
++        let cache = |multiplier: i32, divisor: i32| -> Result<Array> {
++            let positions = (0..length)
++                .map(|i| ((i * multiplier % divisor) - divisor / 2) as f32 / 128.0)
++                .collect::<Vec<_>>();
++            Array::from_f32(&positions, &[1, 1, length, 1])?
++                .astype(Dtype::Float16)?
++                .broadcast_to(&[1, 2, length, 256])
++        };
++        let full_keys = cache(37, 97)?;
++        let full_values = cache(61, 103)?;
++        let evaluate = |positions: &Array| -> Result<(Array, Array, Array)> {
++            let keys = full_keys.take(positions, 2)?;
++            let values = full_values.take(positions, 2)?;
++            let attended = Array::sdpa(&query, &keys, &values, 1.0 / 16.0, false)?;
++            attended.eval()?;
++            Ok((keys, values, attended))
++        };
++        let start = Array::host_readbacks_for_test();
++        let host = Qsa::sparse_positions(&reduced, length, false)?;
++        let (host_keys, host_values, host_attended) = evaluate(&host)?;
++        ensure!(
++            Array::host_readbacks_for_test() == start + 1,
++            "CPU arm must read the ranked suffix once at {length} tokens"
++        );
++        let start = Array::host_readbacks_for_test();
++        let gpu = Qsa::sparse_positions(&reduced, length, true)?;
++        let (gpu_keys, gpu_values, gpu_attended) = evaluate(&gpu)?;
++        ensure!(
++            Array::host_readbacks_for_test() == start,
++            "GPU selector, gathers or SDPA read data back at {length} tokens"
++        );
++
++        for (arm, actual) in [("host", host), ("gpu", gpu)] {
++            ensure!(actual.shape() == [rows] && actual.dtype() == Dtype::UInt32);
++            ensure!(
++                actual.to_u32()? == expected,
++                "{arm} position order differs at {length} tokens, score pattern {pattern}"
++            );
++        }
++        let cache_shape = [1, 2, rows, 256];
++        half_equal(&host_keys, &gpu_keys, &cache_shape, "gathered K")?;
++        half_equal(&host_values, &gpu_values, &cache_shape, "gathered V")?;
++        half_equal(&host_attended, &gpu_attended, &[1, 24, 1, 256], "SDPA")?;
++        positions_checked += rows;
++    }
++    println!(
++        "sparse QSA: {} cases, {positions_checked} exact positions, byte-identical K/V and SDPA, zero GPU-arm host readbacks",
++        cases.len()
++    );
++    Ok(())
++}
++
++#[test]
++#[ignore = "physical M5 timing of one real QSA layer; run alone after correctness checks"]
++fn qsa_gpu_positions_layer_timing() -> Result<()> {
++    let checkpoint = crate::checkpoint::inspect(Path::new(&std::env::var("MLXL3_QSA_MODEL")?))?;
++    let mut qsa = Qsa::load(
++        &checkpoint,
++        "model.language_model.layers.15.self_attn",
++        1e-6,
++        1e7,
++    )?;
++    const REPEATS: usize = 24;
++    for token in 0..4096 {
++        let length = token + 1;
++        let row = crate::flash_support::qsa_probe_row(token);
++        let input = Array::from_f32(&row, &[1, H])?;
++        if matches!(length, 2052 | 4096) {
++            let mut warm = None;
++            for mode in [false, true, true, false] {
++                let prefix = qsa.snapshot()?;
++                qsa.gpu_sparse_positions = mode;
++                let output = qsa.forward(&input)?;
++                let bytes = output.to_bytes()?;
++                ensure!(bytes.len() == usize::try_from(H)? * 4);
++                ensure!(output.to_f32()?.iter().all(|value| value.is_finite()));
++                if let Some(warm) = &warm {
++                    ensure!(*warm == bytes, "QSA output differs at {length}");
++                } else {
++                    warm = Some(bytes);
++                }
++                qsa.restore(prefix);
++            }
++            let reference = warm.context("missing warmed QSA reference")?;
++            for (window, mode) in [false, true, true, false].into_iter().enumerate() {
++                let mut elapsed = std::time::Duration::ZERO;
++                let mut readbacks = 0;
++                qsa.gpu_sparse_positions = mode;
++                for _ in 0..REPEATS {
++                    let prefix = qsa.snapshot()?;
++                    let before = Array::host_readbacks_for_test();
++                    let started = std::time::Instant::now();
++                    let output = qsa.forward(&input)?;
++                    output.eval()?;
++                    elapsed += started.elapsed();
++                    readbacks += Array::host_readbacks_for_test() - before;
++                    ensure!(output.to_bytes()? == reference);
++                    qsa.restore(prefix);
++                }
++                ensure!(readbacks == if mode { 0 } else { REPEATS as u64 });
++                println!(
++                    "QSA_LAYER_TIMING length={length} window={window} gpu={mode} repeats={REPEATS} mean_ms={:.6} readbacks={readbacks}",
++                    elapsed.as_secs_f64() * 1000. / REPEATS as f64,
++                );
++            }
++        }
++        qsa.gpu_sparse_positions = false;
++        qsa.forward(&input)?.eval()?;
++    }
++    Ok(())
++}
++
+ #[test]
+ #[ignore = "physical Flash MTP intermediate oracle for the first held-out token"]
+ fn mtp_fc_inputs_and_projections() -> Result<()> {
+diff --git a/native/src/qwen4/qsa_replay.rs b/native/src/qwen4/qsa_replay.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8472f80050dcdbaf67719086b81506d58b853188
+--- /dev/null
++++ b/native/src/qwen4/qsa_replay.rs
+@@ -0,0 +1,269 @@
++use super::*;
++use std::{path::Path, time::Instant};
++
++const PREFIX: usize = 32_768;
++const STEPS: usize = 24;
++const ORDERS: [&str; 8] = ["AB", "BA", "BA", "AB", "AB", "BA", "BA", "AB"];
++const INSTRUCTION: &str = "\n\nUse this background to write a detailed English explanation of how a cache changes a program's performance. Discuss trade-offs, four examples, and a worked example with pseudocode. Write at least 500 words.";
++const BODY_MARKER: &str = "__METALLAB_FLASH_CONTEXT_PAYLOAD__";
++
++fn emit(value: Value) {
++    println!("QSA_REPLAY {value}");
++}
++
++fn greedy(logits: &Array) -> Result<u32> {
++    ensure!(
++        logits.shape() == [1, 248320],
++        "unexpected Flash logits shape"
++    );
++    let ids = logits.argmax()?.to_u32()?;
++    ensure!(
++        ids.len() == 1 && ids[0] < 248320,
++        "invalid Flash greedy token"
++    );
++    Ok(ids[0])
++}
++
++fn greedy_with_minimum(logits: &Array, stop_ids: &[u32]) -> Result<(u32, bool)> {
++    let first = greedy(logits)?;
++    if !stop_ids.contains(&first) {
++        return Ok((first, false));
++    }
++    let masked = Array::from_f32(&[-65504.], &[1, 1])?.astype(logits.dtype())?;
++    let mut permitted = logits.try_clone()?;
++    for &stop in stop_ids {
++        ensure!(stop < 248320, "invalid Flash stop ID");
++        permitted = permitted.slice_update(&masked, &[0, stop as i32])?;
++    }
++    let next = greedy(&permitted)?;
++    ensure!(!stop_ids.contains(&next), "no finite non-stop continuation");
++    Ok((next, true))
++}
++
++fn hash_tokens(tokens: &[u32]) -> String {
++    let digest = tokens
++        .iter()
++        .flat_map(|token| token.to_le_bytes())
++        .fold(0xcbf29ce484222325u64, |hash, byte| {
++            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
++        });
++    format!("{digest:016x}")
++}
++
++fn restore_replay_prefix(
++    model: &mut FlashNext,
++    prefix: &mut Vec<LayerState>,
++    hidden: &Array,
++    gpu: bool,
++    trace: bool,
++) -> Result<()> {
++    ensure!(
++        prefix.len() == model.layers.len() && model.verification.is_none(),
++        "invalid replay state"
++    );
++    let mut active_layers = 0;
++    for (layer, state) in model.layers.iter_mut().zip(prefix.drain(..)) {
++        layer.restore(state)?;
++        if let Attention::Qsa(qsa) = &mut layer.attention {
++            ensure!(
++                qsa.state.offset == PREFIX as i32,
++                "incorrect per-layer context"
++            );
++            qsa.gpu_sparse_positions = gpu;
++            qsa.sparse_trace = trace.then(BTreeMap::new);
++            active_layers += 1;
++        }
++    }
++    ensure!(active_layers == 12, "unexpected active QSA layer count");
++    *prefix = model
++        .layers
++        .iter()
++        .map(Layer::snapshot)
++        .collect::<Result<_>>()?;
++    model.last_hidden = Some(hidden.try_clone()?);
++    model.offset = PREFIX as i32;
++    Ok(())
++}
++
++#[test]
++#[ignore = "physical 32768-token Flash Next resident decode and sparse QSA parity"]
++fn flash_qsa_replay_at_long_context() -> Result<()> {
++    ensure!(crate::array::is_m5_gpu()?, "requires an Apple M5 GPU");
++    ensure!(
++        std::env::var("MLXL3_FLASH_QSA_GPU_POSITIONS")? == "0",
++        "prefill must use the baseline selector"
++    );
++    let model_dir = std::env::var("MLXL3_FLASH_MODEL")?;
++    let checkpoint = crate::checkpoint::inspect(Path::new(&model_dir))?;
++    let tokenizer = crate::tokenizer::ChatTokenizer::load(&checkpoint.path)?;
++    let fixture: Value = serde_json::from_str(include_str!(
++        "../../../docs/measurements/issue75-migration-20261103/long-prompt.json"
++    ))?;
++    let body = tokenizer.encode(
++        fixture["LONG"]
++            .as_str()
++            .context("missing archived prompt")?,
++    )?;
++    let rendered = tokenizer.render_values(
++        &serde_json::json!([{"role":"user","content":format!("{BODY_MARKER}{INSTRUCTION}")}]),
++        None,
++    )?;
++    let (template_start, template_end) = rendered
++        .split_once(BODY_MARKER)
++        .context("chat template omitted the user message")?;
++    let head_tokens = tokenizer.encode(template_start)?;
++    let suffix = tokenizer.encode(template_end)?;
++    let envelope = head_tokens.len() + suffix.len();
++    ensure!(
++        !body.is_empty() && !head_tokens.is_empty() && !suffix.is_empty() && envelope < PREFIX,
++        "invalid prompt tokens"
++    );
++    let prompt = head_tokens
++        .into_iter()
++        .chain(body.iter().copied().cycle().take(PREFIX - envelope))
++        .chain(suffix)
++        .collect::<Vec<_>>();
++    ensure!(
++        prompt.len() == PREFIX,
++        "prompt must have exactly {PREFIX} tokens"
++    );
++    let mut model = FlashNext::from_checkpoint(&checkpoint)?;
++    ensure!(
++        model.context_limit() == 262144 && !crate::flash_profile::active(),
++        "unexpected context or profiling mode"
++    );
++    let (input, tail) = prompt.split_at(PREFIX - 4);
++    let cancelled = AtomicBool::new(false);
++    let t = Instant::now();
++    emit(
++        serde_json::json!({"event":"prefix_start","prompt_tokens":PREFIX,"prompt_hash":hash_tokens(&prompt),"context_limit":model.context_limit()}),
++    );
++    for chunk in input.chunks(128) {
++        model.prefill_experts(chunk, &cancelled)?;
++        emit(
++            serde_json::json!({"event":"prefix_progress","prompt_tokens":model.offset(),"seconds":t.elapsed().as_secs_f64()}),
++        );
++    }
++    let logits = model
++        .forward_prompt_chunk(tail, true)?
++        .context("missing prompt logits")?;
++    ensure!(
++        model.offset() == PREFIX as i32,
++        "prefill did not reach the intended sparse context"
++    );
++    let (seed, seed_suppressed) = greedy_with_minimum(&logits, tokenizer.eos_ids())?;
++    let hidden = model
++        .last_hidden
++        .as_ref()
++        .context("missing prefix hidden")?
++        .try_clone()?;
++    let mut prefix = model
++        .layers
++        .iter()
++        .map(Layer::snapshot)
++        .collect::<Result<Vec<_>>>()?;
++    emit(
++        serde_json::json!({"event":"prefix_complete","prompt_tokens":PREFIX,"seconds":t.elapsed().as_secs_f64(),"seed":seed,"seed_stop_suppressed":seed_suppressed,"memory":crate::array::memory_stats(false)?}),
++    );
++
++    let mut reference = Vec::with_capacity(8);
++    let mut compared_positions = 0;
++    for gpu in [false, true] {
++        restore_replay_prefix(&mut model, &mut prefix, &hidden, gpu, true)?;
++        let mut token = seed;
++        for step in 0..8 {
++            let logits = model.forward(token)?;
++            token = greedy_with_minimum(&logits, tokenizer.eos_ids())?.0;
++            let values = logits.astype(Dtype::Float32)?.to_f32()?;
++            ensure!(
++                values.len() == 248320 && values.iter().all(|v| v.is_finite()),
++                "invalid audit logits at step {step}"
++            );
++            let mut vectors = Vec::with_capacity(12);
++            for layer in &model.layers {
++                if let Attention::Qsa(qsa) = &layer.attention {
++                    let trace = qsa.sparse_trace.as_ref().context("missing QSA trace")?;
++                    let selected = trace
++                        .get("selected_positions")
++                        .context("sparse QSA did not activate")?
++                        .to_u32()?;
++                    let len = u32::try_from(model.offset())?;
++                    ensure!(
++                        selected.len() == (2048 + len % 4) as usize
++                            && selected.windows(2).all(|pair| pair[0] < pair[1])
++                            && selected.last().is_some_and(|last| *last < len),
++                        "invalid sparse QSA positions"
++                    );
++                    vectors.push(selected);
++                }
++            }
++            ensure!(vectors.len() == 12, "incomplete full-model selector audit");
++            let digest = (token, logits.to_bytes()?, vectors);
++            if gpu {
++                ensure!(
++                    digest == reference[step],
++                    "full-model logits or indices changed at step {step}"
++                );
++                compared_positions += digest.2.iter().map(Vec::len).sum::<usize>();
++            } else {
++                reference.push(digest);
++            }
++        }
++    }
++    emit(
++        serde_json::json!({"event":"quality","steps":8,"layers":12,"selected_ids_compared":compared_positions,"exact":true}),
++    );
++
++    let mut expected = None;
++    let mut decode = |gpu, phase, pair| -> Result<()> {
++        restore_replay_prefix(&mut model, &mut prefix, &hidden, gpu, false)?;
++        let before = model.io_stats();
++        let mut tokens = Vec::with_capacity(STEPS);
++        let mut token = seed;
++        let mut stop_suppressions = 0;
++        let arm = if gpu { "B" } else { "A" };
++        emit(
++            serde_json::json!({"event":"decode_start","phase":phase,"pair":pair,"arm":arm,"start_context":model.offset()}),
++        );
++        let timer = Instant::now();
++        for _ in 0..STEPS {
++            let (next, suppressed) =
++                greedy_with_minimum(&model.forward(token)?, tokenizer.eos_ids())?;
++            token = next;
++            stop_suppressions += usize::from(suppressed);
++            tokens.push(token);
++        }
++        let seconds = timer.elapsed().as_secs_f64();
++        let after = model.io_stats();
++        ensure!(
++            model.offset() == (PREFIX + STEPS) as i32,
++            "unexpected decode extent"
++        );
++        ensure!(
++            tokens[..8]
++                .iter()
++                .copied()
++                .eq(reference.iter().map(|row| row.0)),
++            "measurement differs from the exact audit"
++        );
++        let golden = expected.get_or_insert_with(|| tokens.clone());
++        ensure!(tokens == *golden, "paired long-context token IDs differ");
++        emit(
++            serde_json::json!({"event":"decode_complete","phase":phase,"pair":pair,"arm":arm,
++            "tokens":STEPS,"token_hash":hash_tokens(&tokens),"end_context":model.offset(),"seconds":seconds,"stop_suppressions":stop_suppressions,
++            "ssd_cache_hits":after.0-before.0,"ssd_cache_misses":after.1-before.1,"ssd_read_bytes":after.2-before.2}),
++        );
++        Ok(())
++    };
++    decode(false, "warmup", 0)?;
++    decode(true, "warmup", 0)?;
++    for (i, order) in ORDERS.iter().enumerate() {
++        for arm in order.bytes() {
++            decode(arm == b'B', "timed", i + 1)?;
++        }
++    }
++    emit(
++        serde_json::json!({"event":"complete","pairs":ORDERS.len(),"tokens_per_arm":STEPS,"verified":true,"memory":crate::array::memory_stats(false)?}),
++    );
++    Ok(())
++}

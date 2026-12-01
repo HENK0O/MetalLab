@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.0a2
 
+- Compare two registered MLXL3 builds from the optimization report with automatic alternating captures and output checks.
+- Show the next measurement for each proposal, the conditions behind earlier benchmarks and the provenance of comparison samples.
+- Analyze an existing measurement with its saved runtime settings and workload when its pinned source is available.
+- Show a copyable preparation command for linked Hugging Face model snapshots.
 - Compare competing implementation paths, reuse comparable baselines to show measurement variation, and adapt public searches to evidence gaps. Show research coverage and the sources behind the lead proposal.
 - Match the local engine checkout automatically by runtime revision, with manual selection in Configuration.
 - Select saved MLXL3 Desktop settings automatically and show the engine source connection without exposing the underlying checkout name in the main form.

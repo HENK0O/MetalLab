@@ -1,0 +1,201 @@
+{
+  "inkling2_loop": [
+    {
+      "id": "inkling-pack-shared-affine-projections",
+      "title": "Pack Inkling projections that share the same activations",
+      "priority": "One-row variant benchmarked",
+      "objective": "Decode throughput and GPU launches",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Attention::forward and Attention::finish in native/src/inkling2.rs run separate Q, R, gate and sink affine calls on hq. Layer::forward_mixer shares the input with K and V in the shared-norm branch. Archived P9-C3 found bitwise parity through nine rows for grouped Q, R, gate and sink, with throughput within noise on its earlier autoregressive workload. In the one-row lookup retest METALLAB-INK2M-AFFINE8-QRG-PACK-20261128, grouping Q, R and gate reduced dispatches and yielded no confirmed generation speedup.",
+      "experiment": "Pack Q, R and gate weights, scales and biases along the output axis at load time. Preserve projection order and widths when slicing the result. Add the sink after verifying alignment, then test whether the shared-input branch can also include K and V. Use separate projections on other branches. Count GPU launches and test whether earlier gate computation changes overlap.",
+      "validation": "Require bitwise outputs for split and shared inputs, widths 1 through 8, and exact greedy output and rollback with lookup. Measure resident decode TPS, TTFT, allocator peak and dispatches. Measure the head and expert kernels separately to detect shifted costs.",
+      "scope": "Inkling affine 8-bit group-64 projections with matching activation and storage format. This is separate from the rejected four-SIMD-group layout.",
+      "sources": [
+        {"title": "Quorafind Inkling MLX performance", "url": "https://github.com/Quorafind/inkling2-mlx#performance", "note": "The implementation groups projection matrices with equal inputs. Its M6 figures cover a bundle of fusions."}
+      ]
+    },
+    {
+      "id": "inkling-lookup-prefix-survival",
+      "title": "Calibrate prompt-lookup verification by accepted prefix length",
+      "priority": "First experiment",
+      "objective": "Decode throughput",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "LookupPolicy::choose in native/src/inkling2_lookup.rs already chooses a width using a fixed measured cost table and a pooled geometric acceptance estimate. The installed Inkling profile uses lookup with neural drafts disabled.",
+      "experiment": "Record eligible suffix length, chosen width, accepted prefix length, context and verify duration. Fit prefix survival separately by position and context bucket, and rank each width by expected emitted tokens divided by measured cost. Replay held-out traces before adding a switch. Keep the shipped policy as the fallback for sparse buckets.",
+      "validation": "Compare against the current adaptive policy using held-out code, rewrite and prose. Require exact greedy tokens and cache continuation, and compare decode tokens/s, verification calls, emitted tokens per call and verification p95 on the same resident baseline.",
+      "scope": "Inkling saved lookup profile. Run neural-draft configurations as an independent experiment.",
+      "sources": [
+        {"title": "Dynamic Speculation Lookahead", "url": "https://arxiv.org/abs/2405.04304", "note": "The authors change verification length dynamically for draft-model speculation."},
+        {"title": "DSpark confidence-scheduled verification", "url": "https://arxiv.org/abs/2607.05147", "note": "DSpark models survival of accepted prefixes and measures verifier throughput. The transferable part is the decision rule."}
+      ]
+    },
+    {
+      "id": "inkling-global-attention-reduction",
+      "title": "Tile long-context global attention with relative bias inside the reduction",
+      "priority": "High at long context",
+      "objective": "Long-context decode throughput and temporary allocations",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Attention::finish in native/src/inkling2.rs materializes relative bias and validity for masked SDPA. Archived P16 screened 3:1 K/V sharing on sliding visits at their bounded window. There are eight global visits with growing history.",
+      "experiment": "Prototype a one-query tiled GPU reduction on global visits only. Apply the bias where it is nonzero and merge block softmax statistics with the learned sink included once. Preserve the existing precision and keep the sliding path. Profile an ungrouped reference first, then try sharing each K/V tile among its three query heads if occupancy allows it.",
+      "validation": "Measure existing and candidate attention in isolation at 2K, 8K and 32K, then profile full generation. Compare against current logits and enforce exact greedy tokens across window and loop boundaries. Treat small-block lookup verification as a separate shape and preserve the stock route until verified.",
+      "scope": "One-row full-attention visits on Inkling. Start with text and resident weights. Gate the branch by a measured length threshold.",
+      "sources": [
+        {"title": "FlashAttention-2 work partitioning", "url": "https://arxiv.org/abs/2307.08691", "note": "Parallel work along the attention sequence addresses low occupancy when there are few queries."},
+        {"title": "vLLM Inkling 2 Mini implementation", "url": "https://vllm.ai/blog/2026-11-20-inkling2-mini", "note": "The maintainers describe the relative bias, learned sink, and separate caches across loop visits."}
+      ]
+    },
+    {
+      "id": "inkling-banded-prefill-bias",
+      "title": "Compute the global relative-bias band inside prefill attention",
+      "priority": "High for long prompts",
+      "objective": "Prefill throughput, time to first token and peak memory",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "MaskPlan and Attention::finish in native/src/inkling2.rs build the bias and mask used by the current attention path. The engine already has grouped prefill and an earlier one-row mask-build fusion study.",
+      "experiment": "Compute relative bias on demand only within the 1024-token band of the eight global visits. Fuse the learned zero-value sink into the online softmax. Leave grouped prefill scheduling unchanged and select an initial long-context threshold from a measured crossover.",
+      "validation": "Use the same grouped prefill in both arms with 2K, 8K and 32K prompts. Check causal masking, sink contribution, cache restore and continuation, and measure TTFT, prefill TPS and peak allocation. Record logit error and compare greedy tokens across chunk boundaries.",
+      "scope": "Multi-query global prefill on Inkling. Floating-point reduction order requires separate quality checks from one-row decode.",
+      "sources": [
+        {"title": "Quorafind long-context Inkling measurements", "url": "https://github.com/Quorafind/inkling2-mlx#kv-cache-and-long-contexts", "note": "The implementation reports a per-visit microbenchmark at 1024 queries and 64K keys on M6."},
+        {"title": "FlashAttention-2", "url": "https://arxiv.org/abs/2307.08691", "note": "The paper explains how tiled reductions avoid materializing the full attention matrix."}
+      ]
+    },
+    {
+      "id": "inkling-affine-activation-reuse",
+      "title": "Reuse one affine activation across eight outputs per SIMD group",
+      "priority": "Benchmarked with no confirmed decode gain",
+      "objective": "Single-token decode throughput",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "The 1-row affine8 fast family led the initial local command-buffer capture at 93.257 ms across 2352 calls. The prior four-SIMD-group trial kept four outputs per group and regressed. METALLAB-INK2M-AFFINE8-T1-R8-20261128 reused each lane activation across eight outputs and matched 36864 FP16 projection values and all 48 paired bridge requests. The split-buffer capture exercised 672 experimental dispatches and measured a smaller cumulative GPU envelope for the affine family. Whole-generation effects changed sign with the pair order on both power sources. The uninstrumented decode result remains inconclusive.",
+      "experiment": "Keep two SIMD groups per threadgroup and let each group compute eight independent outputs in the 2304-to-3072 Q and gate projections. Reuse the lane's activation slice and sum across eight output accumulators. Preserve packed weight order and per-output arithmetic. Establish register pressure and occupancy before expanding to other shapes.",
+      "validation": "Require a specific occupancy or memory-traffic hypothesis before revisiting this layout. Measure it with matched cache residency, a single power source and alternate prompts. Preserve physical projection bits, greedy tokens and lookup counters.",
+      "scope": "Inkling Q and gate affine8 group-64 projections only. The EXL3 35B target uses a different codec and path for these projections.",
+      "sources": [
+        {"title": "MLX affine Metal implementation", "url": "https://github.com/ml-explore/mlx/blob/v0.32.2/mlx/backend/metal/kernels/quantized.h", "note": "The stock implementation gives the per-output accumulation and SIMD reduction to preserve."},
+        {"title": "Apple Metal occupancy and bandwidth counters", "url": "https://developer.apple.com/documentation/xcode/analyzing-apple-gpu-performance-using-a-visual-timeline", "note": "Apple documents counters for checking whether more work per SIMD group lowers occupancy."}
+      ]
+    },
+    {
+      "id": "inkling-selective-affine6",
+      "title": "Test a six-bit output head before widening mixed precision",
+      "priority": "Optional quality trade-off",
+      "objective": "Decode throughput and weight bandwidth",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Precision resolution in native/src/inkling2.rs accepts 4, 8 and 16 bits. The exact multi-row QMV twin supports 4 and 8 bits. The 8-bit vocabulary head is a distinct dispatch from the dominant attention projections.",
+      "experiment": "Add an opt-in 6-bit output head on the existing affine weights path. Measure head-only first. Keep 8-bit loop attention and the current expert weights while isolating any later extensions. Provide an exact same-precision verification fallback if the batched 6-bit path diverges.",
+      "validation": "Track teacher-forced KL, perplexity, top-1 disagreement and code and retrieval tasks against the 8-bit baseline. Compare greedy autoregressive and lookup transcripts within each precision. Report resident decode, head time, verifier cost and peak memory against a predeclared quality budget.",
+      "scope": "Optional and approximate. External measurements use a different M6 setup and expert representation.",
+      "sources": [
+        {"title": "Quorafind Inkling MLX precision measurements", "url": "https://github.com/Quorafind/inkling2-mlx#performance", "note": "The project's mixed configuration trades a small throughput improvement for greater logit divergence in its M6 measurements."}
+      ]
+    },
+    {
+      "id": "inkling-compressed-global-kv-history",
+      "title": "Compress only the far history of global Inkling visits",
+      "priority": "Long-context memory study",
+      "objective": "Peak memory and long-context decode throughput",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Inkling uses bounded sliding attention on 40 of its 48 visits. Full visits grow with context, and relative bias is localized to a 1024-token band. The learned sink has separate semantics.",
+      "experiment": "Keep the near window and sink exact. On global visits only, stage a 3-bit far-prefix cache first and merge its softmax statistics with the exact window. Log compression and dequantization work before trying more aggressive settings.",
+      "validation": "Compare resident peak bytes, decode p50/p95 and retrieval with needles at several depths, teacher-forced KL, code and long conversational continuations at 8K, 16K and 32K first. Verify rollback and lookup outside and across the compression boundary, and extend context only when results support it.",
+      "scope": "Optional quality-changing experiment for long context on Inkling. The preprint's M6 and oMLX throughput is external evidence.",
+      "sources": [
+        {"title": "SRFT far-prefix KV compression for Inkling", "url": "https://arxiv.org/abs/2611.29092", "note": "The author compresses the far prefix and retains the recent window and sink, with limited published retrieval coverage."},
+        {"title": "KIVI asymmetric KV-cache quantization", "url": "https://arxiv.org/abs/2402.02750", "note": "Key and value quantization can require different layouts. The results motivate testing them independently."}
+      ]
+    },
+    {
+      "id": "inkling-request-local-suffix-index",
+      "title": "Replay a suffix automaton against the current prompt lookup index",
+      "priority": "Lower-cost trace experiment",
+      "objective": "Decode throughput on repetitive text",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "NgramIndex::lookup_min in native/src/speculative.rs already indexes bounded suffix lengths and retrieves the most recent match. More CPU indexing work only pays if the longer match yields more useful verified tokens.",
+      "experiment": "Replay the same request-local prompt and generated tokens through a suffix automaton and the shipped lookup index. Compare useful longest matches while keeping the current verifier width policy fixed for the first pass.",
+      "validation": "Measure CPU lookup p95, memory, accepted prefix lengths, verification calls and emitted tokens on repetitive code and prose. Proceed to resident A/B only if the replay predicts a benefit after verifier costs. Require exact greedy output and no held-step regression.",
+      "scope": "Use only tokens from the active request in this experiment. Start with long rewrite and code requests.",
+      "sources": [
+        {"title": "SAM Decoding", "url": "https://arxiv.org/abs/2411.10666", "note": "The authors use a suffix automaton to find longer exact matches. Their published setup also includes corpus-based retrieval."}
+      ]
+    }
+  ],
+  "qwen4_exp": [
+    {
+      "id": "flash-qsa-gpu-resident-selection",
+      "title": "Keep Flash Next sparse attention selection on the GPU",
+      "priority": "Benchmarked on AC power at 4096, 16384, 32768 and 65536 tokens",
+      "objective": "Decode throughput and host synchronization",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Qsa::forward in native/src/qwen4.rs computes FP32 scores, selects 512 block IDs, reads them to the CPU with to_u32, orders them chronologically and expands them to token positions before uploading the result for two takes. The resident draft-free trials preserved the complete indices and logits at all four lengths. Median paired decode gains on AC power were 41.44% at 4096 tokens in METALLAB-FLASH-QSA-GPU-4K-AC-20261128, 18.50% at 16384 in METALLAB-FLASH-QSA-GPU-16K-20261128, 14.30% at 32768 in METALLAB-FLASH-QSA-GPU-32K-AC-20261128, and 2.78% at 65536 in METALLAB-FLASH-QSA-GPU-64K-AC-20261128. The GPU selector won seven of eight pairs at 32K and all eight at 64K. The 64K nominal interval overlaps the 32K interval. The 16K, 32K and 64K runs share the same 24-token continuation. The earlier 4096-token battery reference measured a 3.76% gain.",
+      "experiment": "Keep score arithmetic and score argsort. Order only the selected IDs on the GPU using argsort and take, and use an integer kernel to expand four positions per block and append the causal tail. Measure the removed synchronization before changing selection or adding indexed attention.",
+      "validation": "Require identical selected positions and cutoff ties, logits, greedy tokens and cache state. Use flash_qsa_stages_match_upstream and test around 2051, 2052, 2055 and 4096 tokens. Replicate the 4K, 16K, 32K and 64K resident measurements across additional prompts on AC power. Report indexer wall time, host synchronization, decode TPS and peak memory.",
+      "scope": "Qwen3.8 Flash Next QSA after more than 512 complete blocks. Keep the installed draft-free profile. The 35B A3B model does not use this QSA branch.",
+      "sources": [
+        {"title": "Qwen3.8-Next architecture report", "url": "https://arxiv.org/abs/2608.30320", "note": "The model authors describe the QSA indexer and selection over compressed blocks."},
+        {"title": "HyScale FlashTopK", "url": "https://arxiv.org/html/2610.32057v3#S3.SS2", "note": "The authors study GPU selection and deterministic ranking for sparse attention. Their throughput results are from CUDA training."},
+        {"title": "Splash sparse-attention implementation", "url": "https://github.com/incoai/splash/blob/main/docs/internals.md", "note": "The Apple Silicon implementation provides a reference for the later indexed-attention stage."}
+      ]
+    },
+    {
+      "id": "flash-ple-known-token-lookahead",
+      "title": "Batch known prompt-token PLE reads ahead of use",
+      "priority": "First experiment for prompt processing on SSD",
+      "objective": "Prefill throughput and time to first token",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "Ngrams::read in native/src/flash_ngrams.rs hashes up to 16 rows and performs synchronous 82-byte reads on packed-row FIFO misses. Flash Next uses PLE near the start of the model, which limits single-token decode overlap.",
+      "experiment": "Stage four or eight known prompt tokens ahead from a copy of the token history. Deduplicate missing row IDs and order reads by shard and offset while keeping cache publication and history updates in original consumption order. Share a hard byte budget with the expert reads.",
+      "validation": "Verify exact PLE embedding bits, EOS segmentation, cache state and read errors using flash_ple_stages_match_upstream. Sweep 654, 2048 and 8192 prompt tokens with identical expert settings. Measure p95 read wait, distinct reads, bytes, TTFT, prefill TPS and peak resident memory.",
+      "scope": "Flash Next prompts with already known tokens and SSD-backed PLE. Existing decoded-row caching is a separate lever. Unknown autoregressive tokens stay on the normal path.",
+      "sources": [
+        {"title": "Placing LLM lookup tables by prefetch deadlines", "url": "https://arxiv.org/abs/2611.13413", "note": "The authors measure how prefetch slack and storage contention change the value of a lookup cache."},
+        {"title": "Engram conditional memory", "url": "https://arxiv.org/abs/2601.07372", "note": "The authors show that token-derived row IDs can be known before a forward pass consumes them."},
+        {"title": "Qwen3.8-Next architecture report", "url": "https://arxiv.org/abs/2608.30320", "note": "Qwen documents the single n-gram layer and off-accelerator table."}
+      ]
+    },
+    {
+      "id": "flash-latency-aware-hot-overlap",
+      "title": "Choose SSD expert overlap from the observed read wait",
+      "priority": "High when reads dominate",
+      "objective": "Decode throughput and inter-token latency",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "forward_rows_prepared and prepare_resident_hot in native/src/ssd_moe.rs already support overlap. The archived 5 GiB policy exercises the existing resident-hot route. Earlier storage tests show large run-to-run throughput variation.",
+      "experiment": "Replay a bounded first-read deadline to decide when to use the existing hot/cold split. Keep the ordinary route for full hits and fast reads, and use the split when the observed waiting tail warrants an extra submission. Fit the deadline separately for the local storage device.",
+      "validation": "Compare the existing shipped overlap policy with the same cache bytes, I/O readers and draft settings. Keep expert merge order, failure semantics, cancellation and greedy outputs exact. Record p95 I/O wait, p95 inter-token time, wasted reads and resident decode TPS.",
+      "scope": "SSD-bound Flash Next. Compare cold and warm file-cache conditions separately and record the storage device.",
+      "sources": [
+        {"title": "oMLX expert offload experiments", "url": "https://github.com/jundot/omlx/blob/main/docs/experimental/MoE_Expert_Offload.md#performance", "note": "The project reports a deadline-based overlap trade-off under its own device and cache settings."},
+        {"title": "Apple SpecMD expert prefetch study", "url": "https://machinelearning.apple.com/research/specmd-expert-prefetching", "note": "The study evaluates prefetch and cache strategies under different realistic hardware constraints."}
+      ]
+    },
+    {
+      "id": "flash-expert-admission-replay",
+      "title": "Replay frequency-filtered expert admission before changing the cache",
+      "priority": "Offline trace experiment",
+      "objective": "Expert misses and SSD bytes per token",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "native/src/flash_cache_profile.rs and the archived cache53 tests already compare policies and budgets, including current LFU, Clock, ARC and per-layer tuning. The pinned repository includes main and held-out route sequences.",
+      "experiment": "Replay an S3-FIFO-style admission filter on the existing 53-slot and 89-slot traces against the exact current policy. Protect experts used by current routes and in-flight reads. Track resident checks, actual SSD reads and eviction churn independently.",
+      "validation": "Use withheld route sequences at equal cache bytes and preserve realized expert choices. Advance only if misses and incoming bytes decline on held-out traces. Confirm p95 read latency and resident token throughput locally before shipping any policy.",
+      "scope": "Storage-bound Flash Next. Cache replay outcomes can guide other SSD-backed models once their route traces and capacities are available.",
+      "sources": [
+        {"title": "S3-FIFO authors' implementation and trace study", "url": "https://github.com/Thesys-lab/sosp23-s3fifo", "note": "The admission filter tests whether a small FIFO can keep one-hit traffic out of the main cache."},
+        {"title": "Paging the Experts on Apple hardware", "url": "https://arxiv.org/abs/2609.29032", "note": "The authors use trace replay and attribute some cache pollution to resident prefetch checks."},
+        {"title": "Apple SpecMD", "url": "https://machinelearning.apple.com/research/specmd-expert-prefetching", "note": "The authors find that expert locality can violate basic LRU and LFU assumptions."}
+      ]
+    },
+    {
+      "id": "flash-mtp-layer-stagger",
+      "title": "Stagger the two exact verifier rows across SSD waits",
+      "priority": "Conditional on an active MTP profile",
+      "objective": "Speculative decode throughput",
+      "audit_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+      "local_evidence": "verify_pair in native/src/qwen4.rs already verifies two tokens. It groups both rows within layers. The current saved Flash Next profile has MTP disabled.",
+      "experiment": "With a separate confirmed MTP profile, replay route and read timing first. Split the expert-read submission and consumption sites in native/src/ssd_moe.rs so the second row can progress in its current layer while the first waits for a later layer. Preserve causal cache and rollback boundaries.",
+      "validation": "Compare the current exact pair verifier with the staggered variant under the same speculative profile. Require identical greedy tokens, acceptance decisions, rejection rollback and cache state. Record accepted tokens per block, SSD wait, extra traffic and peak bytes.",
+      "scope": "SSD-backed Flash Next with MTP active. Keep the current draft-free saved profile as a separate baseline.",
+      "sources": [
+        {"title": "streamlx Flash Next implementation", "url": "https://github.com/srcterm/streamlx", "note": "The authors report overlapped speculative rows with a different codec and storage setup."},
+        {"title": "Speculative expert I/O", "url": "https://arxiv.org/abs/2510.10302", "note": "The systems study provides a reference for timing speculative compute alongside expert movement."}
+      ]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ MetalLab measures a single, fresh text-generation process on an ARM64 Mac. Engin
 
 Use a clean native MLX and chat release plus the checkout containing its compiled commit. A desktop app may bundle the executable beside its libraries and Metal library. Preserve that directory structure. MetalLab checks the engine's own runtime identity, protocol, features and revision and hashes the executable, sibling dynamic libraries, Metal libraries, and packaging manifest. Source linkage relies on the trusted builder's embedded Git revision. Registration hashes local model files, validates EXL3 metadata and checks that indexed shards exist. Symlinked checkpoint files must be materialized first.
 
-The inspected native builds were MLXL3 1.4.2 at `8c08c4c45c1f7795f476ca514e7c7d3b8cebce7b` and 2.0.39 at `21768f7dabfb7cd1cf751ef6f7c60f5ae322349a`. The 2.0.39 release manifest specifies ARM64 and a minimum of macOS 26.2. The source build uses Rust, the pinned Cargo.lock, MLX and the chat feature. Follow the instructions at the exact engine revision to provision the required compiler, SDK and libraries. The engine command below checks the actual resulting build.
+The inspected native builds were MLXL3 1.4.2 at `8c08c4c45c1f7795f476ca514e7c7d3b8cebce7b` and 2.0.39 at `21768f7dabfb7cd1cf751ef6f7c60f5ae322349a`. The 2.0.39 release manifest specifies ARM64 and a minimum of macOS 26.2. Use **Measure model** with an installed Desktop runtime for a checkout-free baseline. Connect the matching checkout for source investigation. The source build uses Rust, the pinned Cargo.lock, MLX and the chat feature. Follow the instructions at the exact engine revision to provision the required compiler, SDK and libraries. The engine command below checks the actual resulting build.
 
 ```sh
 "$MLXL3_BIN" runtime-info
@@ -52,7 +52,7 @@ metallab baseline run --engine ENGINE_ID --model MODEL_ID --workload WORKLOAD_ID
 metallab experiment run --run RUN_ID --prefill-step-size 128 --objective prefill_tps
 ```
 
-For a pretrained checkpoint, the Llama-family SmolLM2-135M-Instruct uses Apache-2.0 and safetensors. This separate setup example was not part of the measured matrix. The following optional command explicitly downloads only the named model and tokenizer inputs, before a research session.
+For a pretrained checkpoint, the Llama-family SmolLM2-135M-Instruct uses Apache-2.0 and safetensors. A physical M5 smoke run measured its fresh-process baseline and delivered 16 ordered tokens using its chat prompt format. See the [measured settings and output trace](../examples/native/mlx-lm-smollm2.json). The following optional command downloads the named model and tokenizer files before a research session.
 
 ```sh
 hf download HuggingFaceTB/SmolLM2-135M-Instruct \
@@ -61,13 +61,19 @@ hf download HuggingFaceTB/SmolLM2-135M-Instruct \
   special_tokens_map.json generation_config.json vocab.json merges.txt
 ```
 
+For a snapshot already present in Hugging Face's cache, prepare a flat checkpoint using files from that cache. The destination folder must be new and its parent must exist. MetalLab copies model data locally and checks the result before registration.
+
+```sh
+metallab model prepare-cache "$CACHED_SNAPSHOT" --output "$MLX_LM_MODEL"
+```
+
 The adapter uses raw text and the model's local tokenizer, a single greedy request and no prompt cache. It resets the allocator peak before loading, synchronizes after load, then records monotonic delivery timestamps at the native streaming API. Decode uses the first-to-last event interval and excludes the first event from its numerator. EOS counts as a terminal token event, including an empty visible-text segment. The native prompt rate includes first-token computation. The harness records per-token IDs and timestamps; it adds no per-token GPU barriers. New processes provide cold model and prompt-cache conditions. OS file caching, Metal compilation caches and other applications can affect results.
 
 See [MLX-LM's streaming implementation](https://github.com/ml-explore/mlx-lm/blob/44b42cc137763309b0662284ce12d7a95b8c5d99/mlx_lm/generate.py) and the [pinned SmolLM2 model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac).
 
 ## Paired screening on the M5
 
-Two independent physical screenings compared 2048-token and 128-token prefill steps on the seeded random Llama checkpoint. A 192-token prompt and a separate 288-token prompt each crossed the candidate chunk boundary. Each screening warmed both settings before two fresh, balanced pairs. All paired runs matched 16 greedy token IDs and the stopping reason. The smaller chunk reduced allocator peak and increased TTFT. The controller returned `trade-off` at screening and stopped before confirmation. There is no outcome on a pretrained MLX-LM language model in this matrix. Each file includes its own recorded decision, inputs, raw streaming data and per-block artifact digests. The second prompt was evaluated as an independent screening.
+Two independent physical screenings compared 2048-token and 128-token prefill steps on the seeded random Llama checkpoint. A 192-token prompt and a separate 288-token prompt each crossed the candidate chunk boundary. Each screening warmed both settings before two fresh, balanced pairs. All paired runs matched 16 greedy token IDs and the stopping reason. The smaller chunk reduced allocator peak and increased TTFT. The controller returned `trade-off` at screening and stopped before confirmation. The pretrained SmolLM2 smoke run covers baseline compatibility. Each screening file includes its recorded decision, inputs, raw streaming data and per-block artifact digests. The second prompt was evaluated as an independent screening.
 
 - [192-token screening](../examples/native/mlx-lm-guided.json)
 - [288-token screening](../examples/native/mlx-lm-heldout.json)

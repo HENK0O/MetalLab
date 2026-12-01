@@ -3,15 +3,17 @@
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import time
 from itertools import islice
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .adapters.identity import checkpoint_metadata, installed_mlxl3_paths, json_file, probe_installed_mlxl3
 from .adapters.runner import AdapterError
+from .hub_cache import is_hub_snapshot
 from .science.snapshots import git
 
 MAX_DIRECTORIES = 512
@@ -36,8 +38,10 @@ class ModelCandidate(TypedDict):
     source: str
     architecture: str | None
     size_bytes: int | None
+    context_limit: int | None
     ready: bool
     reason: str
+    preparation_command: NotRequired[str]
 
 
 def inspect_candidate(path: str | Path, *, source: str = "Selected folder") -> ModelCandidate:
@@ -50,6 +54,7 @@ def inspect_candidate(path: str | Path, *, source: str = "Selected folder") -> M
         "source": source,
         "architecture": None,
         "size_bytes": None,
+        "context_limit": None,
         "ready": False,
         "reason": "",
     }
@@ -64,17 +69,33 @@ def inspect_candidate(path: str | Path, *, source: str = "Selected folder") -> M
         return result
     try:
         files, config, _, kind = checkpoint_metadata(candidate, lightweight=True)
+        text_config = config.get("text_config", config)
+        limit = text_config.get("max_position_embeddings") if isinstance(text_config, dict) else None
         return {
             **result,
             "kind": kind,
             "architecture": config["model_type"],
             "size_bytes": sum(file.stat().st_size for file in files if file.suffix == ".safetensors"),
+            "context_limit": limit if type(limit) is int and limit > 0 else None,
             "ready": True,
         }
     except (AdapterError, OSError) as exc:
-        if source == "Hugging Face cache" and (candidate / "config.json").is_symlink():
+        if is_hub_snapshot(candidate) and any(
+            entry.is_symlink()
+            and (
+                entry.name in {"config.json", "special_tokens_map.json", "vocab.json", "merges.txt"}
+                or entry.name.startswith("tokenizer")
+                or entry.name.endswith((".safetensors", ".safetensors.index.json"))
+            )
+            for entry in _entries(candidate)[0]
+        ):
+            model_name = re.sub(r"[^A-Za-z0-9._-]", "-", candidate.parent.parent.name[8:])[:80]
+            output = f"./{model_name}-{candidate.name[:8]}-prepared"
             result["reason"] = (
-                "This cached snapshot uses linked files. Copy its resolved files into one local model folder."
+                "This snapshot uses cached links. Prepare a local copy, then search the new folder."
+            )
+            result["preparation_command"] = shlex.join(
+                ["metallab", "model", "prepare-cache", str(candidate), "--output", output]
             )
         else:
             result["reason"] = (

@@ -2,8 +2,8 @@ import { ThemeSettings } from "./theme-settings";
 import { LocalModels } from "./local-models";
 import { EngineConnections } from "./engine-connection";
 import { RecoveryInventory } from "./maintenance";
-import { useEffect, useState } from "react";
-import { Check, FlaskConical, FolderGit2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, FlaskConical, FolderGit2, X } from "lucide-react";
 import {
   ActionForm,
   DataTable,
@@ -228,6 +228,95 @@ function WorkloadForm({
     </ActionForm>
   );
 }
+const demoMetrics = [
+  {
+    label: "Decode throughput",
+    baseline: "32.0 tok/s",
+    candidate: "35.84 tok/s",
+  },
+  {
+    label: "Prefill throughput",
+    baseline: "110.0 tok/s",
+    candidate: "123.2 tok/s",
+  },
+  { label: "Time to first token", baseline: "81 ms", candidate: "81 ms" },
+  { label: "Peak allocator memory", baseline: "256 MiB", candidate: "256 MiB" },
+  { label: "Output tokens", baseline: "32", candidate: "32 identical" },
+];
+
+function DemoPreview() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button
+        className="secondary"
+        type="button"
+        onClick={() => dialog.current?.showModal()}
+      >
+        Try the demo
+      </button>
+      <dialog
+        ref={dialog}
+        className="demo-preview"
+        aria-labelledby="demo-preview-title"
+      >
+        <header>
+          <h2 id="demo-preview-title">Demo comparison</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close demo"
+            onClick={() => dialog.current?.close()}
+          >
+            <X size={18} aria-hidden />
+          </button>
+        </header>
+        <p>
+          Synthetic measurements from the built-in fixture. No models are loaded
+          and this workspace stays unchanged.
+        </p>
+        <div className="demo-decision">
+          <strong>Validated improvement in the fixture</strong>
+          <p>
+            Smaller prefill chunks produced a 12% decode gain on both fixture
+            prompts. First-token latency, peak memory, and ordered output tokens
+            stayed the same.
+          </p>
+        </div>
+        <div className="table-scroll">
+          <table aria-label="Synthetic paired measurements">
+            <thead>
+              <tr>
+                <th scope="col">Metric</th>
+                <th scope="col">Before</th>
+                <th scope="col">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              {demoMetrics.map(({ label, baseline, candidate }) => (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  <td>{baseline}</td>
+                  <td>{candidate}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <details className="disclosure">
+          <summary>Conditions and guardrails</summary>
+          <p>
+            Deterministic fixture engine and token model. The same seed and
+            output budget were used for each pair. The candidate changed the
+            prefill step from 2,048 to 512 tokens. A separate held-out prompt
+            confirmed the fixture result.
+          </p>
+        </details>
+      </dialog>
+    </>
+  );
+}
+
 export function Setup({ workspace: w, refresh, selected }: ViewProps) {
   const [tab, setTab] = useState("Engine");
   const totals = [w.engines.length, w.models.length, w.workloads.length];
@@ -244,8 +333,11 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
         <Heading
           title="Workspace setup"
           description={
-            w.fixture ? "Manage the synthetic fixture workspace." : undefined
+            w.fixture
+              ? "Manage the synthetic fixture workspace."
+              : "Measure local inference or investigate a bottleneck in the engine source."
           }
+          action={!w.fixture && <DemoPreview />}
         />
       )}
       <EngineConnections
@@ -358,8 +450,8 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
             )}
             {!w.fixture && totals.every((n) => n === 0) && (
               <Section
-                title="Fixture workspace"
-                detail="Explore the workflow with deterministic synthetic measurements. No model weights are required."
+                title="Developer fixture"
+                detail="Switch this empty workspace to deterministic synthetic test data."
               >
                 <ActionForm
                   secondary

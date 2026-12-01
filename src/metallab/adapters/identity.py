@@ -16,6 +16,7 @@ from .runner import AdapterError, execute, read_system
 
 HARNESS = Path(__file__).with_name("mlx_harness.py")
 KINDS = {"fixture", "mlxl3", "mlx-lm"}
+CHECKPOINT_DATA_SUFFIXES = {".safetensors", ".json", ".model", ".tiktoken", ".jinja", ".txt"}
 
 
 def digest(value) -> str:
@@ -74,7 +75,6 @@ def json_file(path: Path, limit=64 * 1024**2) -> dict:
 
 
 def checkpoint_files(root: Path, *, max_entries: int | None = None) -> list[Path]:
-    allowed_suffix = {".safetensors", ".json", ".model", ".tiktoken", ".jinja", ".txt"}
     files = []
     with os.scandir(root) as listing:
         entries = list(islice(listing, max_entries + 1)) if max_entries is not None else list(listing)
@@ -88,7 +88,7 @@ def checkpoint_files(root: Path, *, max_entries: int | None = None) -> list[Path
             raise AdapterError("invalid_model", "Materialize a flat data-only model directory.")
         if p.suffix in {".py", ".so", ".dylib", ".pkl", ".bin", ".pt"}:
             raise AdapterError("model_code_disabled", "Use a data-only safetensors checkpoint.")
-        if p.suffix in allowed_suffix:
+        if p.suffix in CHECKPOINT_DATA_SUFFIXES:
             if p.is_symlink() or not p.is_file():
                 raise AdapterError(
                     "invalid_model", "Materialize model files within the approved directory."

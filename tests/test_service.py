@@ -78,6 +78,28 @@ def test_submission_and_restart(tmp_path):
     assert lab.s.events(events[-2]["id"]) == events[-1:]
 
 
+def test_repeat_baseline_uses_recorded_inputs_and_profile(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={"Authorization": "Bearer " + app.state.auth.cli}
+    )
+    lab = app.state.lab
+    lab.fixture()
+    run = lab.state()["runs"][0]
+    url = f"/api/v1/baselines/{run['id']}/repeat"
+    assert client.post(url, json={}).status_code == 409
+    profile = {"label": "MLXL3 Desktop", "settings": {"mtp": False}}
+    with lab.s.transaction() as db:
+        lab.s.update(db, run["id"], status="completed", manifest={"runtime_profile": profile})
+    headers = {"Idempotency-Key": "repeat-run"}
+    response = client.post(url, json={}, headers=headers)
+    assert response.is_success and client.post(url, json={}, headers=headers).json() == response.json()
+    repeated = client.get(f"/api/v1/runs/{response.json()['run_id']}").json()
+    assert all(repeated[key] == run[key] for key in ("engine_id", "model_id", "workload_id"))
+    assert repeated["runtime_profile"] == profile
+    assert repeated["repeat_run_id"] == run["id"] and repeated["status"] == "queued"
+
+
 def test_bounded_search_and_redacted_export(tmp_path, monkeypatch):
     monkeypatch.setattr("metallab.scheduler.disk_guard", lambda _: None)
     lab, worker = make_lab(tmp_path)
@@ -275,6 +297,22 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     assert experiment["decision"]["phase"] == "screening"
     assert len(experiment["pairs"]) == 2
 
+    response = client.post(
+        "/api/v1/investigations",
+        json={"model_path": str(checkpoint), "measure_only": True, "workload_preset": "long"},
+    )
+    assert response.is_success and response.json()["measure_only"] is True
+    measure_id = response.json()["id"]
+    worker.step()
+    worker.step()
+    investigations.advance(lab)
+    measured = client.get("/api/v1/investigations/" + measure_id).json()
+    assert measured["status"] == "completed" and "experiment_id" not in measured
+    with lab.s.connection() as db:
+        run = lab.s.get(db, measured["run_id"], "runs")
+        workload = lab.s.get(db, run["workload_id"], "workloads")
+    assert workload["preset"] == "long" and workload["max_tokens"] == 128
+
     response = client.post("/api/v1/investigations", json={"model_path": str(checkpoint)})
     other_id = response.json()["id"]
     worker.step()
@@ -282,6 +320,59 @@ def test_guided_investigation_queues_baseline_and_screening(tmp_path, monkeypatc
     assert cancelled["status"] == "cancelled"
     assert client.get("/api/v1/runs/" + cancelled["run_id"]).json()["status"] == "cancelled"
     assert worker.step() is False
+
+
+def test_research_reuses_saved_measurement_without_a_new_baseline(tmp_path):
+    app = make_app(tmp_path / "workspace")
+    store = app.state.lab.s
+    with store.transaction() as db:
+        engine = store.add(
+            db, "engines", {"kind": "mlxl3", "commit": "a", "runtime_digest": "b", "snapshot": {"id": "c"}}
+        )
+        model = store.add(db, "models", {"kind": "mlxl3", "path": str(tmp_path), "fingerprint": "d"})
+        workload = store.add(
+            db, "workloads", {"prompt": "List three colors.", "seed": 12, "max_tokens": 24}
+        )
+        run = store.add(
+            db,
+            "runs",
+            {
+                "status": "completed",
+                "engine_id": engine["id"],
+                "model_id": model["id"],
+                "workload_id": workload["id"],
+                "manifest": {"engine": engine, "model": model, "workload": workload},
+                "effective_config": {"temperature": 0, "max_tokens": 24},
+                "metrics": {"decode_tps": 50},
+            },
+        )
+        original = store.add(
+            db,
+            "investigations",
+            {"name": "Local model", "status": "completed", "measure_only": True, "run_id": run["id"]},
+        )
+        store.update(db, workload["id"], seed=13)
+
+    client = TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={"Authorization": "Bearer " + app.state.auth.cli}
+    )
+    path = "/api/v1/investigations/" + original["id"] + "/research/reuse"
+    assert client.post(path, json={}).json()["error"]["code"] == "measurement_scope"
+    with store.transaction() as db:
+        store.update(db, workload["id"], seed=12)
+
+    response = client.post(path, json={}, headers={"Idempotency-Key": "reuse"})
+    assert response.is_success, response.text
+    item = response.json()
+    assert item["status"] == "analyzing"
+    assert item["run_id"] == run["id"]
+    assert item["reused_measurement_id"] == original["id"]
+    assert client.post(path, json={}, headers={"Idempotency-Key": "reuse"}).json() == item
+    assert client.post(path, json={}).json()["error"]["code"] == "investigation_active"
+    with store.connection() as db:
+        assert store.items(db, "runs") == [run]
+        assert store.get(db, original["id"], "investigations") == original
+        assert [job["kind"] for job in store.items(db, "jobs")] == ["optimization_research"]
 
 
 @pytest.mark.parametrize(
@@ -302,6 +393,7 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
     git("init")
     (repository / "inference.py").write_text(
         "def prefill_step_size():\n    # Evaluate prompt cache in chunks.\n    return 2048\n"
+        "\n\ndef take_token(output):\n    return output.item()\n"
     )
     (repository / "opti.md").write_text("Tested chunked prefill. Exact token outputs are required.\n")
     git("add", ".")
@@ -320,7 +412,7 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
         "kind": "mlx-lm",
         "files": {},
         "context_limit": 2048,
-        "fingerprint": "example-model-fingerprint",
+        "fingerprint": "b" * 64,
     }
     snapshot = science.snapshot(repository, "HEAD", lab.s.root / "sources")
     with lab.s.transaction() as db:
@@ -331,6 +423,7 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
                 "adapter": "mlx-lm",
                 "path": snapshot["path"],
                 "runtime": __file__,
+                "runtime_digest": "c" * 64,
                 "snapshot": snapshot,
                 "commit": snapshot["commit"],
             },
@@ -365,7 +458,11 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
                 "objective": "prefill_tps",
                 "max_tokens": 8,
                 "goal": "Check cache behavior.",
-                "prompt": "This private workload text stays out of the report.",
+                "prompt": (
+                    "List the first three prime numbers."
+                    if ending == "complete"
+                    else "This private workload text stays out of the report."
+                ),
             },
         },
     )
@@ -425,6 +522,11 @@ def test_optimization_agent_saves_reports_from_connected_revision(tmp_path, monk
     assert summary["headline"]
     assert summary["baseline_id"] == config["baseline"]["id"]
     if ending == "complete":
+        verification = client.get(f"/api/v1/investigations/{rid}/verification/template")
+        assert verification.is_success, verification.text
+        saved = verification.json()["workloads"]
+        assert saved["primary"]["prompt"] == "List the first three prime numbers."
+        assert saved["held_out"]["prompt"] == "Name a fruit."
         # Reports made before the result screen was introduced can still be summarized.
         config.pop("result_summary")
         prior = {key: value for key, value in detail["research_summary"].items() if key != "result_summary"}

@@ -85,6 +85,12 @@ METRICS = {
     "prefill_tps": ("prompt-processing rate", "tokens per second"),
     "ttft_ms": ("time to first token", "ms"),
 }
+BASELINE_METRICS = {
+    "decode_tps": ("Decode throughput", "tok/s", 1),
+    "prefill_tps": ("Prefill throughput", "tok/s", 1),
+    "ttft_ms": ("Time to first token", "ms", 1),
+    "peak_memory_bytes": ("Peak allocator memory", "MiB", 1024**2),
+}
 
 
 def _number(value):
@@ -144,6 +150,47 @@ def _measured_observation(entry, baseline_id, artifacts):
         if o.get("source_field") == "stats.cached_prompt_tokens" and type(value) is int and value >= 0:
             return f"The engine reused {value:,} cached prompt tokens.", o.get("id")
     return None, None
+
+
+def _capture_plan(chosen, location, operation, fact, synthetic):
+    if synthetic:
+        return {
+            "title": "Measure the proposed operation",
+            "finding": "This report uses a simulated baseline.",
+            "instruction": "Run a native baseline with the matching engine and model before timing the proposed operation.",
+            "operation": None,
+        }
+    target = f"the proposed operation at {location}" if location else "the proposed operation"
+    if chosen.get("mechanism") == "allocator":
+        anchor = f" Use {location} as the source reference." if location else ""
+        return {
+            "title": "Measure cache clearing during generation",
+            "finding": "This request did not record whether its generation path cleared cached memory or the cost of a clear.",
+            "instruction": (
+                "Replay the saved request with the same model, engine revision and settings. Wrap the allocator cache-clear entry "
+                f"point with a monotonic timer or an Instruments signpost.{anchor} From the first output token to completion, "
+                "record the caller, call count, total wall time and live and cached bytes before and after each clear. "
+                "Compare the total with time spent generating tokens. If there are zero calls, skip this change for the saved request."
+            ),
+            "operation": operation,
+        }
+    phase = {
+        "prefill": "during prompt processing",
+        "decode": "between the first output token and completion",
+    }.get(chosen.get("phase"), "during the request")
+    return {
+        "title": "Measure the proposed operation",
+        "finding": (
+            "The baseline recorded activity in this part of the engine. The proposed call still needs its own timing."
+            if fact
+            else "The baseline did not record when the proposed operation ran or how much time it took."
+        ),
+        "instruction": (
+            f"Replay the saved request with the same model, engine revision and settings. Time {target} {phase}. "
+            "Record its caller, call count and total wall time. Compare that time with the measured phase."
+        ),
+        "operation": operation,
+    }
 
 
 def _coverage(report, analysis):
@@ -216,6 +263,20 @@ def _references(report, chosen, entry):
             anchors.get(ref),
             "A historical negative result names this operation. Check its workload and revision.",
         )
+    registered = (report.get("analysis") or {}).get("optimization_registry") or {}
+    related = [
+        t for t in reversed(registered.get("entries", [])) if t["id"] in chosen.get("registry_ids", [])
+    ]
+    related.sort(key=lambda trial: trial["scope_comparison"]["status"] != "recorded conditions match")
+    for trial in related[:2]:
+        refs.append(
+            {
+                "kind": "counterevidence" if trial["outcome"] == "rejected" else "test",
+                "label": f"Prior benchmark · {trial['title']} ({trial['outcome']})",
+                "url": None,
+                "note": f"{trial['summary']} Conditions: {trial['scope_comparison']['status']}.",
+            }
+        )
     public = {source["id"]: source for source in (report.get("public") or {}).get("sources", [])}
     for row in chosen.get("literature_comparison", [])[:3]:
         source = public.get(row.get("source_id"))
@@ -231,6 +292,200 @@ def _references(report, chosen, entry):
     return refs
 
 
+CONDITION_LABELS = {
+    "base_commit": "Engine revision",
+    "chip": "Chip",
+    "memory_gib": "Unified memory (GiB)",
+    "model_fingerprint": "Checkpoint fingerprint",
+    "mlx_version": "MLX version",
+    "prompt_tokens": "Prompt tokens",
+    "max_tokens": "Output token cap",
+    "context_length": "Context limit",
+    "primary_metric": "Objective",
+    "mtp_depth": "MTP depth",
+    "reuse_prompt_cache": "Prompt cache reuse",
+    "dflash2": "DFlash2",
+    "dspark": "DSpark",
+}
+CONDITION_PRIORITY = (
+    "Checkpoint fingerprint",
+    "Objective",
+    "Prompt tokens",
+    "Model loading",
+    "Power",
+    "Engine revision",
+)
+BENCHMARK_DETAILS_VERSION = 2
+
+
+def _condition_value(value):
+    if isinstance(value, list):
+        return ", ".join(_condition_value(item) for item in value)
+    if type(value) is bool:
+        return "On" if value else "Off"
+    return str(value) if value is not None else "Not recorded"
+
+
+def _benchmark_details(trial, report):
+    comparison = trial["scope_comparison"]
+    evidence = trial.get("evidence") or {}
+    measurements = evidence.get("trials") or []
+    conditions = [
+        {
+            "label": CONDITION_LABELS.get(key, key.replace("_", " ").capitalize()),
+            "current": _condition_value(values.get("observed")),
+            "recorded": _condition_value(values.get("tested")),
+        }
+        for key, values in comparison.get("differences", {}).items()
+    ]
+    baseline = report.get("baseline") or {}
+    if baseline.get("status") == "completed" and (report.get("engine") or {}).get("adapter") != "fixture":
+        process = sorted({row["process"] for row in measurements if row.get("process")})
+        power = sorted({row["power"] for row in measurements if row.get("power")})
+        power_source = (baseline.get("hardware") or {}).get("power_source") or []
+        observed_power = power_source[0].partition("'")[2].partition("'")[0] if power_source else None
+        if process:
+            conditions.append(
+                {"label": "Model loading", "current": "Fresh process", "recorded": ", ".join(process)}
+            )
+        if power:
+            conditions.append(
+                {
+                    "label": "Power",
+                    "current": observed_power or "Not recorded",
+                    "recorded": ", ".join(power),
+                }
+            )
+    priors = {label: rank for rank, label in enumerate(CONDITION_PRIORITY)}
+    conditions.sort(
+        key=lambda row: (row["current"] == "Not recorded", priors.get(row["label"], len(priors)))
+    )
+    metric_key = (trial.get("workload") or {}).get("primary_metric")
+    metric = BASELINE_METRICS.get(metric_key) if isinstance(metric_key, str) else None
+    return {
+        "conditions": conditions,
+        "unverified_conditions": [
+            CONDITION_LABELS.get(key, key.replace("_", " ").capitalize())
+            for key in comparison.get("unverified", [])
+        ],
+        "metric": metric[0] if metric else None,
+        "unit": metric[1] if metric else None,
+        "measurements": measurements,
+        "protocol": evidence.get("resident_protocol") or evidence.get("runtime"),
+        "artifact_sha256": evidence.get("artifact_sha256") or {},
+    }
+
+
+def _prior_benchmarks(report, analysis):
+    workspace = [
+        {
+            "id": trial["id"],
+            "title": trial["title"],
+            "outcome": trial["outcome"],
+            "condition": f"Workspace {trial['phase']} · {trial['condition']}",
+            "summary": " ".join(
+                f"{case['case'].capitalize()} {METRICS.get(trial['objective'], ('metric',))[0]}: "
+                f"{case['effect_pct']:+.2f}% median paired effect over {case['pairs']} pairs."
+                for case in trial["cases"]
+            ),
+            "validation": f"Output quality: {trial['quality']}. Compare the recorded workload and revision.",
+            "kind": "workspace",
+        }
+        for trial in analysis.get("workspace_benchmarks", [])
+    ]
+    registry = (analysis.get("optimization_registry") or {}).get("entries", [])
+    return workspace + [
+        {
+            **{key: trial[key] for key in ("id", "title", "outcome", "summary", "validation")},
+            "condition": f"{trial['scope']['model']} · {trial['scope_comparison']['status']}",
+            "kind": "registry",
+            **_benchmark_details(trial, report),
+        }
+        for trial in reversed(registry)
+    ]
+
+
+def _baseline_metrics(metrics, objective):
+    rows = []
+    for key in dict.fromkeys((objective, *BASELINE_METRICS)):
+        value = metrics.get(key)
+        if key in BASELINE_METRICS and _number(value):
+            label, unit, scale = BASELINE_METRICS[key]
+            rows.append({"label": label, "value": value / scale, "unit": unit})
+    return rows
+
+
+def _source_location(target):
+    path = target.get("path")
+    if (
+        isinstance(path, str)
+        and "\\" not in path
+        and ":" not in path
+        and not any(part in {"..", ""} for part in path.split("/"))
+    ):
+        return f"{path}:{target['line_start']}" if type(target.get("line_start")) is int else path
+    return None
+
+
+def _experiment_brief(report, chosen, capture, plan, metrics, references):
+    model, engine = report.get("model") or {}, report.get("engine") or {}
+    baseline = report["baseline"]
+    workload = report.get("workload") or {}
+    hardware = baseline.get("hardware") or {}
+    objective = BASELINE_METRICS.get(report.get("objective", "decode_tps"))
+    target = chosen["target"]
+    details = {
+        "Model": model.get("name"),
+        "Architecture": model.get("architecture"),
+        "Quantization": model.get("quantization"),
+        "Checkpoint fingerprint": model.get("fingerprint"),
+        "Engine": engine.get("adapter"),
+        "Engine revision": engine.get("commit"),
+        "Hardware": hardware.get("chip"),
+        "Objective": objective[0] if objective else report.get("objective"),
+        "Baseline profile": baseline.get("profile"),
+        "Baseline run": baseline.get("id"),
+        "Workload digest": workload.get("digest"),
+        "Generation budget": workload.get("max_tokens"),
+        "Source location": _source_location(target),
+        "Operation": target.get("symbol"),
+    }
+    lines = [
+        f"# {chosen.get('title') or 'MetalLab experiment'}",
+        "",
+        "This is a proposed experiment. Report the paired comparison and output parity before accepting a gain.",
+    ]
+    if report.get("status") == "partial":
+        lines.append("This brief comes from a partial investigation.")
+    if engine.get("adapter") == "fixture":
+        lines.append("The source measurements are simulated.")
+    lines.extend(("", "## Scope"))
+    lines.extend(f"- **{label}** {value}" for label, value in details.items() if value)
+    if metrics:
+        lines.extend(("", "## Baseline measurements"))
+        lines.extend(f"- **{row['label']}** {row['value']:,.2f} {row['unit']}" for row in metrics)
+    lines.extend(
+        (
+            "",
+            "## Experiment",
+            chosen["experiment"],
+            "",
+            f"## {capture['title']}",
+            capture["finding"],
+            "",
+            capture["instruction"],
+            "",
+            "## Validation",
+            plan,
+        )
+    )
+    cited = [ref for ref in references if ref["url"]]
+    if cited:
+        lines.extend(("", "## References"))
+        lines.extend(f"- [{row['label']}]({row['url']})" for row in cited)
+    return "\n".join(lines)
+
+
 def summarize_result(report):
     """Return the same summary for new artifacts and read-only legacy reports."""
     baseline = report.get("baseline") or {}
@@ -240,6 +495,8 @@ def summarize_result(report):
     diagnosis = analysis.get("diagnosis") or {}
     metrics = baseline.get("metrics") or {}
     objective = report.get("objective", "decode_tps")
+    baseline_metrics = _baseline_metrics(metrics, objective) if completed else []
+    synthetic = (report.get("engine") or {}).get("adapter") == "fixture"
     observed: list[str] = []
     refs: list[str] = []
     summary: dict = {
@@ -249,12 +506,18 @@ def summarize_result(report):
         "why": None,
         "how_to_test": None,
         "baseline_id": run_id,
+        "baseline_label": "Simulated baseline" if synthetic else "Measured baseline",
+        "baseline_metrics": baseline_metrics,
+        "experiment_brief": None,
         "evidence_ids": refs,
         "hypothesis_signature": None,
         "coverage": _coverage(report, analysis),
         "references": [],
+        "prior_benchmarks": _prior_benchmarks(report, analysis),
+        "benchmark_details_version": BENCHMARK_DETAILS_VERSION,
+        "proposal_evidence": None,
+        "capture_plan": None,
     }
-    synthetic = (report.get("engine") or {}).get("adapter") == "fixture"
     if run_id:
         label = ("simulated " if synthetic else "") + ("baseline" if completed else "incomplete run")
         for metric in dict.fromkeys([objective, "decode_tps", "ttft_ms"]):
@@ -305,9 +568,8 @@ def summarize_result(report):
             refs.append(obs_id)
     refs.append(target["id"])
     title, proposal, test = _copy(chosen)
-    path = target.get("path")
     symbol = target.get("symbol")
-    place = f"{path}:{target['line_start']}" if path and target.get("line_start") else path or symbol
+    place = _source_location(target) or symbol
     source = (
         f"The selected revision contains this operation at {place}."
         if place
@@ -331,12 +593,30 @@ def summarize_result(report):
     else:
         why = source + " Its cost in the baseline still needs measuring."
     metric_label = METRICS.get(objective, ("generation rate", ""))[0]
+    plan = f"{test} Run both versions on the same prompts. Compare {metric_label} and peak memory, and check that the output tokens match."
+    if guidance := chosen.get("prior_benchmark_guidance"):
+        plan = f"{plan} {guidance}"
+    references = _references(report, chosen, entry)
+    capture = _capture_plan(chosen, place, symbol, fact, synthetic)
     summary.update(
         headline=title,
         proposed=proposal,
         why=why,
-        how_to_test=f"{test} Run both versions on the same prompts. Compare {metric_label} and peak memory, and check that the output tokens match.",
+        how_to_test=plan,
         hypothesis_signature=chosen.get("signature"),
-        references=_references(report, chosen, entry),
+        references=references,
+        experiment_brief=_experiment_brief(report, chosen, capture, plan, baseline_metrics, references),
+        capture_plan=capture,
+        proposal_evidence={
+            "measurement": "Generation measured"
+            if _number(metrics.get("decode_tps"))
+            else "Baseline measured",
+            "attribution": "Mechanism observed · cost to verify"
+            if fact
+            else "Operation and cost to verify",
+            "profile_available": bool(
+                not synthetic and (baseline.get("hardware") or {}).get("cpu_sampler") is True
+            ),
+        },
     )
     return summary

@@ -1,0 +1,583 @@
+{
+  "schema_version": 1,
+  "scope": "Physical Inkling baseline replay with a previously captured comparison imported into a temporary MetalLab workspace.",
+  "hardware": {
+    "chip": "Apple M5",
+    "os_build": "26C5047e",
+    "arch": "arm64",
+    "memory_bytes": 25769803776,
+    "power_source": [
+      "Now drawing from 'Battery Power'"
+    ]
+  },
+  "baseline": {
+    "runtime_revision": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+    "runtime_digest": "65a6e2169bb935fe0d79eabe132f5e6393da201c7ee786b99826f2803b27b869",
+    "profile": "Saved lookup-only settings from the archived paired campaign.",
+    "metrics": {
+      "decode_tps": 32.09255152800322,
+      "prefill_tps": 75.62556512932785,
+      "ttft_ms": 566.831459,
+      "load_ms": 8120.927541,
+      "total_ms": 2529.9296249999998,
+      "peak_memory_bytes": 13883027216
+    },
+    "quality": {
+      "token_ids": null,
+      "token_hash": "9dc48cc563fa5581",
+      "generated_tokens": 64,
+      "stop_reason": "length"
+    }
+  },
+  "model": {
+    "fingerprint": "8d70ffb7c229371420e75106ee0cff6cb811589ecfc3e3a1e70400da7100b968",
+    "name": "Inkling 2 Mini EXL3 3.33 bpw",
+    "architecture": "inkling2_loop"
+  },
+  "archived_experiment": "METALLAB-INK2M-AFFINE8-T1-R8-20261128",
+  "workloads": {
+    "primary": {
+      "prompt": "Explain how a program cache can make repeated reads faster. Give one concrete example and explain three tradeoffs in short paragraphs.",
+      "seed": 0,
+      "max_tokens": 64
+    },
+    "held_out": {
+      "prompt": "Write a Python function that returns the first repeated integer in a list. Include the function, two tests, and a short explanation of its time complexity.",
+      "seed": 0,
+      "max_tokens": 64
+    }
+  },
+  "conditions": {
+    "power": "AC Power",
+    "model_state": "resident",
+    "protocol": "Archived independent AC campaign. Each arm warmed both prompts, then measured two requests per prompt. This import uses the first timed request per prompt in each of the five AC pairs to preserve pair independence."
+  },
+  "candidate": {
+    "name": "Inkling affine8 R8",
+    "revision": "242e7fa4ceb23357a91eefaf42afbf7dd4da5cce",
+    "runtime_digest": "b841eddec94c82192b24dc65b4771d187c69fa8e6e8b565d373379448696e0f5",
+    "configuration_change": "MLXL3_INKLING_AFFINE_R8=1"
+  },
+  "pairs": [
+    {
+      "case": "primary",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-1-A-2",
+        "artifact_sha256": "6f4dbf16a60a9185b87953ea14f731f368813bd77b3a013339c6a5c6238a5e1a",
+        "metrics": {
+          "decode_tps": 31.234506693108585,
+          "prefill_tps": 68.47365674045984,
+          "ttft_ms": 599.204666,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-1-B-2",
+        "artifact_sha256": "a719ef2c64c6a1f95cd2c75db0832af15ed970cd8683c8e453c2ed7616289c42",
+        "metrics": {
+          "decode_tps": 30.45125251432065,
+          "prefill_tps": 62.03929590489397,
+          "ttft_ms": 661.382083,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "held-out",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-1-A-3",
+        "artifact_sha256": "854400239c0673484202b11d29b9f135628e95736b7fb11fa3a257a3f1b5da9a",
+        "metrics": {
+          "decode_tps": 28.031116619979947,
+          "prefill_tps": 66.48820326700218,
+          "ttft_ms": 677.376833,
+          "peak_memory_bytes": 13903802712
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-1-B-3",
+        "artifact_sha256": "da7a155254c69e499d5ac5bd19e71ea72ff91a41302ff3907a4841b4ce50f846",
+        "metrics": {
+          "decode_tps": 26.539281865719733,
+          "prefill_tps": 63.504185690709654,
+          "ttft_ms": 709.0890840000001,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "primary",
+      "order": "BA",
+      "baseline": {
+        "run_id": "ac-2-A-2",
+        "artifact_sha256": "7b6e913d390e7474848f009122366120781de860f1789b3aa5b113a32eea29e6",
+        "metrics": {
+          "decode_tps": 28.643469169681516,
+          "prefill_tps": 58.05557032747289,
+          "ttft_ms": 706.742084,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-2-B-2",
+        "artifact_sha256": "1c00a2361353308ce4f54bc6c0d04d8882397b0fbd25c62536be6fa3832241ae",
+        "metrics": {
+          "decode_tps": 29.607871363702053,
+          "prefill_tps": 62.935990899799556,
+          "ttft_ms": 651.939667,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "held-out",
+      "order": "BA",
+      "baseline": {
+        "run_id": "ac-2-A-3",
+        "artifact_sha256": "2817b2deeefdd0c84019d7dfb10a5e5c43d84555825491414f94f15755518645",
+        "metrics": {
+          "decode_tps": 26.150635300296287,
+          "prefill_tps": 61.36173269955445,
+          "ttft_ms": 733.836792,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-2-B-3",
+        "artifact_sha256": "7d1cdfa0d8af4bdc609fc992a720e92787c11a8bd1310814086bbe2a7c9ad83b",
+        "metrics": {
+          "decode_tps": 26.4479680882948,
+          "prefill_tps": 63.296491844686585,
+          "ttft_ms": 711.413042,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "primary",
+      "order": "BA",
+      "baseline": {
+        "run_id": "ac-3-A-2",
+        "artifact_sha256": "54258072c6aaad31c45bf16bd938d62b7b8ea4666cba90bf92bb38a3be4d948b",
+        "metrics": {
+          "decode_tps": 27.67126283941325,
+          "prefill_tps": 56.796959700306,
+          "ttft_ms": 722.421209,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-3-B-2",
+        "artifact_sha256": "b9d76444f5dff9cc874f1dd8b783f55374a453b4ff1a984561aae5759bb852f6",
+        "metrics": {
+          "decode_tps": 28.100101929774503,
+          "prefill_tps": 59.900251471482555,
+          "ttft_ms": 685.303583,
+          "peak_memory_bytes": 13883027336
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "held-out",
+      "order": "BA",
+      "baseline": {
+        "run_id": "ac-3-A-3",
+        "artifact_sha256": "161cb694c3b9f7a174dbf3ab64519d0d7c233cefbbf2d4a96f4c252bfdcf4bd2",
+        "metrics": {
+          "decode_tps": 24.390954875638595,
+          "prefill_tps": 56.52061306507281,
+          "ttft_ms": 796.670751,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-3-B-3",
+        "artifact_sha256": "ff2ce80cfc41e8ca9060307bcfee8e51bc41584e0d6f2db09478f2314c8015c2",
+        "metrics": {
+          "decode_tps": 24.8309027054393,
+          "prefill_tps": 60.942925932794225,
+          "ttft_ms": 738.9304589999999,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "primary",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-4-A-2",
+        "artifact_sha256": "f829f23c2a57e5daf1b823abe86ca25166d51aa5ab0447238526921535daf6a4",
+        "metrics": {
+          "decode_tps": 26.40241758136987,
+          "prefill_tps": 40.19436918552606,
+          "ttft_ms": 1020.9532079999999,
+          "peak_memory_bytes": 13883060104
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-4-B-2",
+        "artifact_sha256": "bb6d19fbe65ad524e76ae4931c8598a0b9439f01f03f7d1d689b4488d06eaa76",
+        "metrics": {
+          "decode_tps": 25.17764811989707,
+          "prefill_tps": 38.20368448502445,
+          "ttft_ms": 1074.3688329999998,
+          "peak_memory_bytes": 13883093364
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "held-out",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-4-A-3",
+        "artifact_sha256": "a30f344563d964241ae48c9321ea95599d6c1d2990967909237b68db2bb58ecf",
+        "metrics": {
+          "decode_tps": 21.89253904802523,
+          "prefill_tps": 43.39264776248352,
+          "ttft_ms": 1037.6863740000001,
+          "peak_memory_bytes": 13903835480
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-4-B-3",
+        "artifact_sha256": "67a223b146ee79558d4f481090b526eb51edbc44375c54f0aceff439c776ea00",
+        "metrics": {
+          "decode_tps": 21.304471072966713,
+          "prefill_tps": 40.028077472564924,
+          "ttft_ms": 1124.845,
+          "peak_memory_bytes": 13903835480
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "primary",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-5-A-2",
+        "artifact_sha256": "2cc557ea75544720bcbb0f12f9ddfa34283a128f8219b44c4e4722365a8e4235",
+        "metrics": {
+          "decode_tps": 25.047078399105107,
+          "prefill_tps": 33.63110993425558,
+          "ttft_ms": 1220.5810829999998,
+          "peak_memory_bytes": 13883076488
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-5-B-2",
+        "artifact_sha256": "3834fb4b186e5f3d91b17e379d1bc0932ca7758566a9c47d0167105383da5e07",
+        "metrics": {
+          "decode_tps": 23.923135721354054,
+          "prefill_tps": 39.04933907803082,
+          "ttft_ms": 1050.7553759999998,
+          "peak_memory_bytes": 13883092872
+        },
+        "quality": {
+          "mlxl3_token_hash": "9dc48cc563fa5581",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    },
+    {
+      "case": "held-out",
+      "order": "AB",
+      "baseline": {
+        "run_id": "ac-5-A-3",
+        "artifact_sha256": "929528c2c59bc98850150f918de9f862cb14b874de2b9967b67d54cbc003bb33",
+        "metrics": {
+          "decode_tps": 20.97626914117938,
+          "prefill_tps": 36.83229446673613,
+          "ttft_ms": 1222.4169169999998,
+          "peak_memory_bytes": 13903836020
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      },
+      "candidate": {
+        "run_id": "ac-5-B-3",
+        "artifact_sha256": "b76f6496773707713981db04775a2233d7c82551743d374cf308a2c9d2204d4e",
+        "metrics": {
+          "decode_tps": 20.662985839991986,
+          "prefill_tps": 40.13929527150289,
+          "ttft_ms": 1121.8286670000002,
+          "peak_memory_bytes": 13903835480
+        },
+        "quality": {
+          "mlxl3_token_hash": "b04c73cdb0168996",
+          "generated_tokens": 64,
+          "stop_reason": "max_tokens"
+        }
+      }
+    }
+  ],
+  "decision": {
+    "cases": [
+      {
+        "case": "held-out",
+        "guards": {
+          "peak_memory_bytes": {
+            "allowed_increase_pct": 2.0,
+            "samples": {
+              "absolute_change": 0,
+              "baseline": 13903836020,
+              "candidate": 13903836020,
+              "effect_pct": 0.0,
+              "interval_pct": [
+                -3.883820258116076e-06,
+                0.00023956036121868126
+              ],
+              "n": 5,
+              "paired_effects_pct": [
+                0.00023956036121868126,
+                0.0,
+                0.0,
+                0.0,
+                -3.883820258116076e-06
+              ]
+            },
+            "unit": "bytes"
+          },
+          "ttft_ms": {
+            "allowed_increase_pct": 3.0,
+            "samples": {
+              "absolute_change": -22.423749999999927,
+              "baseline": 796.670751,
+              "candidate": 738.9304589999999,
+              "effect_pct": -3.055686256733763,
+              "interval_pct": [
+                -8.228636940566782,
+                8.39932258761643
+              ],
+              "n": 5,
+              "paired_effects_pct": [
+                4.6816261577106575,
+                -3.055686256733763,
+                -7.247698240147901,
+                8.39932258761643,
+                -8.228636940566782
+              ]
+            },
+            "unit": "ms"
+          }
+        },
+        "held_out": true,
+        "invalid_pairs": [],
+        "objective": {
+          "absolute_change": -0.31328330118739345,
+          "baseline": 24.390954875638595,
+          "candidate": 24.8309027054393,
+          "effect_pct": -1.4935129744897013,
+          "interval_pct": [
+            -5.322066810556052,
+            1.803733523528919
+          ],
+          "n": 5,
+          "paired_effects_pct": [
+            -5.322066810556052,
+            1.1370002471608969,
+            1.803733523528919,
+            -2.686157022575065,
+            -1.4935129744897013
+          ]
+        },
+        "quality": "passed",
+        "unit": "tokens/s",
+        "valid_pairs": 5
+      },
+      {
+        "case": "primary",
+        "guards": {
+          "peak_memory_bytes": {
+            "allowed_increase_pct": 2.0,
+            "samples": {
+              "absolute_change": 0,
+              "baseline": 13883093364,
+              "candidate": 13883093364,
+              "effect_pct": 0.0,
+              "interval_pct": [
+                -0.0004756000573418027,
+                0.00023957254201051177
+              ],
+              "n": 5,
+              "paired_effects_pct": [
+                0.0,
+                0.0,
+                -0.0004756000573418027,
+                0.00023957254201051177,
+                0.00011801418809556874
+              ]
+            },
+            "unit": "bytes"
+          },
+          "ttft_ms": {
+            "allowed_increase_pct": 3.0,
+            "samples": {
+              "absolute_change": -37.11762599999997,
+              "baseline": 722.421209,
+              "candidate": 685.303583,
+              "effect_pct": -5.137947991778848,
+              "interval_pct": [
+                -13.91351294603015,
+                10.376657681100232
+              ],
+              "n": 5,
+              "paired_effects_pct": [
+                10.376657681100232,
+                -7.754231457369955,
+                -5.137947991778848,
+                5.231936643270714,
+                -13.91351294603015
+              ]
+            },
+            "unit": "ms"
+          }
+        },
+        "held_out": false,
+        "invalid_pairs": [],
+        "objective": {
+          "absolute_change": -0.783254178787935,
+          "baseline": 27.67126283941325,
+          "candidate": 28.100101929774503,
+          "effect_pct": -2.507656632722642,
+          "interval_pct": [
+            -4.638853459908248,
+            3.3669182608695136
+          ],
+          "n": 5,
+          "paired_effects_pct": [
+            -2.507656632722642,
+            3.3669182608695136,
+            1.5497633514233489,
+            -4.638853459908248,
+            -4.487320476432133
+          ]
+        },
+        "quality": "passed",
+        "unit": "tokens/s",
+        "valid_pairs": 5
+      }
+    ],
+    "direction": "higher",
+    "metric": "decode_tps",
+    "phase": "confirmation",
+    "plan": {
+      "direction": "higher",
+      "held_out_cases": [
+        "held-out"
+      ],
+      "max_memory_increase_pct": 2.0,
+      "max_peak_memory_bytes": null,
+      "max_ttft_increase_pct": 3.0,
+      "metric": "decode_tps",
+      "min_pairs": 8,
+      "minimum_effect_pct": 5.0,
+      "required_cases": [
+        "primary",
+        "held-out"
+      ],
+      "seed": 1701
+    },
+    "quality": "passed",
+    "reasons": [
+      "held-out: 5 valid pairs, 8 required.",
+      "held-out: ttft_ms guardrail has not cleared its uncertainty bound.",
+      "primary: 5 valid pairs, 8 required.",
+      "primary: ttft_ms guardrail has not cleared its uncertainty bound."
+    ],
+    "uncertainty": "95% percentile interval, 1000 seeded paired bootstrap resamples of the median percent effect.",
+    "unit": "tokens/s",
+    "verdict": "incomplete",
+    "version": 1
+  },
+  "token_evidence": "MLXL3 ordered-token hashes"
+}

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from metallab import discovery
 from metallab.adapters import identity
 from metallab.adapters.runner import AdapterError
+from metallab.hub_cache import prepare_cache
 
 
 def checkpoint(folder, *, exl3=False):
@@ -49,8 +51,43 @@ def test_known_stores_and_weight_preflight(tmp_path, monkeypatch):
     assert by_name["MLX"]["ready"] and by_name["MLX"]["kind"] == "mlx-lm"
     assert by_name["MLX"]["size_bytes"] == (mlx / "model.safetensors").stat().st_size
     assert not by_name["model"]["ready"] and "GGUF" in by_name["model"]["reason"]
-    assert not by_name["owner/text"]["ready"] and "linked files" in by_name["owner/text"]["reason"]
+    cached = by_name["owner/text"]
+    assert not cached["ready"] and "cached links" in cached["reason"]
+    assert shlex.split(cached["preparation_command"]) == [
+        "metallab",
+        "model",
+        "prepare-cache",
+        str(hub),
+        "--output",
+        "./owner--text-cccccccc-prepared",
+    ]
     assert str(exl.parent) in found["searched"] and not found["truncated"]
+
+
+def test_prepare_cache_materializes_only_this_models_data(tmp_path):
+    repo = tmp_path / "models--owner--text"
+    source = repo / "snapshots" / ("d" * 40)
+    blobs = repo / "blobs"
+    source.mkdir(parents=True)
+    blobs.mkdir()
+    data = {"config.json": b'{"model_type":"llama"}', "tokenizer.json": b"{}", "model.safetensors": b"test"}
+    for name, content in data.items():
+        blob = blobs / hashlib.sha256(content).hexdigest()
+        blob.write_bytes(content)
+        (source / name).symlink_to(Path("../../blobs") / blob.name)
+    (source / "custom.py").write_text("raise RuntimeError('This source must not be copied')")
+    result = tmp_path / "prepared"
+    assert prepare_cache(source, result)["adapter"] == "mlx-lm"
+    assert {file.name: file.read_bytes() for file in result.iterdir()} == data
+    assert all(not file.is_symlink() for file in result.iterdir())
+    assert discovery.inspect_candidate(result)["ready"]
+    with pytest.raises(FileExistsError):
+        prepare_cache(source, result)
+    (source / "config.json").unlink()
+    (source / "config.json").symlink_to(result / "config.json")
+    with pytest.raises(ValueError, match="same model cache"):
+        prepare_cache(source, tmp_path / "unwritten")
+    assert not (tmp_path / "unwritten").exists()
 
 
 def test_selected_folder_bounds_traversal_and_ignores_linked_folders(tmp_path, monkeypatch):

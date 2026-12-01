@@ -22,10 +22,69 @@
   overflow-wrap: anywhere;
 }
 
+.optimization-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.optimization-copy-feedback[data-visible="true"] {
+  display: grid;
+  gap: 8px;
+  padding: 12px 24px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.optimization-copy-feedback textarea {
+  width: 100%;
+  min-width: 0;
+  font-family: var(--mono, monospace);
+}
+
 .optimization-result-body {
   display: grid;
   gap: 22px;
   padding: 24px;
+}
+
+.optimization-result-body[data-metrics="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(11rem, 15rem);
+}
+
+.optimization-metrics {
+  align-self: start;
+  padding: 0 0 0 16px;
+  border-left: 1px solid var(--line);
+}
+
+.optimization-metrics h3,
+.optimization-metrics dl,
+.optimization-metrics dd {
+  margin: 0;
+}
+
+.optimization-metrics dl {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.optimization-metrics dt {
+  color: var(--muted);
+  font-size: 0.79rem;
+}
+
+.optimization-metrics dd {
+  margin-top: 1px;
+  font-size: 1.13rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.optimization-metrics dd small {
+  color: var(--muted);
+  font-weight: 450;
 }
 
 .optimization-recommendation {
@@ -73,6 +132,10 @@
   font-size: 0.86rem;
 }
 
+.optimization-test-plan p + p {
+  margin-top: 5px;
+}
+
 .optimization-observed {
   display: grid;
   gap: 5px;
@@ -100,10 +163,140 @@
   padding: 4px 20px 15px;
 }
 
+.optimization-detail-observed {
+  padding: 2px 24px 12px;
+}
+
+.optimization-detail-observed ul {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+  overflow-wrap: anywhere;
+}
+
+.benchmark-history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 24px 16px;
+}
+
+.benchmark-history li {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.benchmark-history li + li {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+
+.benchmark-history h3,
+.benchmark-history p {
+  margin: 0;
+}
+
+.proposal-evidence {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.report-verification-body,
+.comparison-results {
+  display: grid;
+  gap: 12px;
+}
+
+.report-verification-body {
+  padding: 0 24px 18px;
+}
+
+.report-verification-body p,
+.comparison-results h3 {
+  margin: 0;
+}
+
+.comparison-results,
+.comparison-results section {
+  min-width: 0;
+}
+
+.verification-table {
+  max-width: 100%;
+  overflow: auto;
+  margin-top: 6px;
+}
+
+.verification-table table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-size: 0.83rem;
+}
+
+.verification-table :is(th, td) {
+  padding: 7px 9px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.benchmark-conditions {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0;
+  font-size: 0.82rem;
+}
+
+.benchmark-conditions > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 12px;
+}
+
+.benchmark-conditions dt {
+  grid-column: 1 / -1;
+  font-weight: 600;
+}
+
+.benchmark-conditions dd {
+  margin: 0;
+}
+
+.benchmark-conditions .note {
+  display: block;
+}
+
+@media (max-width: 700px) {
+  .optimization-result-body[data-metrics="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .optimization-metrics {
+    padding: 12px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .optimization-metrics dl {
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  }
+}
+
 @media (max-width: 520px) {
   .optimization-result-header,
   .optimization-result-body {
     padding: 16px;
+  }
+
+  .benchmark-history ul {
+    padding-inline: 16px;
+  }
+
+  .optimization-copy-feedback[data-visible="true"],
+  .optimization-detail-observed,
+  .report-verification-body {
+    padding-inline: 16px;
   }
 }
 

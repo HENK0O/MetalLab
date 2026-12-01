@@ -165,6 +165,7 @@ def test_native_bridge_requests_attested_desktop_settings(desktop, monkeypatch):
     assert payload["mtp_head_path"] == str(draft)
     assert payload["reasoning_effort"] == "low"
     assert payload["temperature"] == 0 and payload["mcp_enabled"] is False
+    assert result["effective_config"]["reuse_prompt_cache"] is payload["reuse_prompt_cache"] is False
     assert result["raw"]["generation_mode"]["mtp_active"] is True
     assert result["effective_config"]["runtime_profile"]["verified_tuning"] is True
     assert str(draft) not in json.dumps(result)

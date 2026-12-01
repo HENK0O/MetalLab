@@ -43,7 +43,10 @@ def parser():
     q.add_argument("--path", required=True)
     q.add_argument("--revision", default="HEAD")
     q.add_argument("--executable")
-    group("model", "add list")["add"].add_argument("--path", required=True)
+    mg = group("model", "add list prepare-cache")
+    mg["add"].add_argument("--path", required=True)
+    mg["prepare-cache"].add_argument("snapshot", type=Path)
+    mg["prepare-cache"].add_argument("--output", type=Path, required=True)
     wg = group("workload", "add list presets")
     wg["presets"].add_argument("--model")
     q = wg["add"]
@@ -220,6 +223,10 @@ def dispatch(a):
     from urllib.parse import urlencode
 
     cmd = a.command
+    if cmd == "model" and a.action == "prepare-cache":
+        from .hub_cache import prepare_cache
+
+        return prepare_cache(a.snapshot, a.output)
     if cmd == "doctor":
         from .adapters import hardware_profile
         from .science import worker_capability

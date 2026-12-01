@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from metallab.research_agent import summarize_result
+from metallab.science.optimization_registry import consult_registry
 
 
 def report():
@@ -106,3 +107,97 @@ def test_summary_handles_early_and_legacy_reports_and_keeps_provider_proposal_in
     assert other["validation"] in proposal["how_to_test"]
     other["baseline_run_id"] = "other"
     assert summarize_result(doc)["proposed"] is None
+
+
+def test_experiment_brief_uses_pinned_scope_and_real_baseline_metrics():
+    doc = report()
+    doc["model"] = {"name": "Inkling", "path": "/Users/test/private-model"}
+    doc["engine"] = {"adapter": "mlxl3", "commit": "a" * 40}
+    doc["workload"] = {"max_tokens": 64, "prompt": "Private prompt data"}
+    doc["baseline"]["metrics"].update(peak_memory_bytes=2**30, ttft_ms=float("nan"))
+
+    summary = summarize_result(doc)
+    assert summary["baseline_metrics"] == [
+        {"label": "Decode throughput", "value": 82.769, "unit": "tok/s"},
+        {"label": "Peak allocator memory", "value": 1024.0, "unit": "MiB"},
+    ]
+    brief = summary["experiment_brief"]
+    for detail in ("Inkling", "a" * 40, "native/verify.rs:27", "82.77 tok/s", "partial investigation"):
+        assert detail in brief
+    assert "Compare the evaluation boundary." in brief and "output tokens match" in brief
+    assert "Private prompt data" not in brief and "/Users/test" not in brief
+
+    doc["analysis"]["hypotheses"][-1]["target"]["path"] = "/tmp/private-source.rs"
+    assert "/tmp/private-source.rs" not in summarize_result(doc)["experiment_brief"]
+    doc["baseline"]["status"] = "failed"
+    failed = summarize_result(doc)
+    assert failed["baseline_metrics"] == [] and failed["experiment_brief"] is None
+
+
+def test_report_distinguishes_phase_timings_from_operation_attribution():
+    doc = report()
+    doc["engine"] = {"adapter": "mlxl3"}
+    doc["baseline"]["hardware"] = {"cpu_sampler": True, "power_source": ["Now drawing from 'AC Power'"]}
+    doc["analysis"]["inventory"][0]["observations"] = []
+    assert summarize_result(doc)["proposal_evidence"] == {
+        "measurement": "Generation measured",
+        "attribution": "Operation and cost to verify",
+        "profile_available": True,
+    }
+
+
+def test_allocator_capture_instructions_keep_settings_and_other_counters_separate():
+    doc = report()
+    doc["engine"] = {"adapter": "mlxl3"}
+    doc["baseline"]["hardware"] = {"cpu_sampler": True}
+    picked = doc["analysis"]["hypotheses"][-1]
+    picked["mechanism"] = "allocator"
+    picked["target"] = {
+        "id": "cache-site",
+        "path": "native/src/generate.rs",
+        "line_start": 81,
+        "symbol": "clear_cache",
+    }
+    doc["analysis"]["inventory"] = [
+        {
+            "mechanism": "allocator",
+            "observations": [
+                {"id": "cache-limit", "status": "configured", "value": 256},
+                {
+                    "id": "tokens-reused",
+                    "source_field": "stats.cached_prompt_tokens",
+                    "status": "observed",
+                    "run_id": "base",
+                    "artifact_sha256": "raw",
+                    "value": 32,
+                },
+            ],
+        }
+    ]
+    summary = summarize_result(doc)
+    capture = summary["capture_plan"]
+    assert capture["operation"] == "clear_cache"
+    assert "did not record" in capture["finding"]
+    assert "native/src/generate.rs:81" in capture["instruction"]
+    assert "first output token to completion" in capture["instruction"]
+    assert "caller, call count, total wall time" in capture["instruction"]
+    assert capture["instruction"] in summary["experiment_brief"]
+    assert summary["baseline_id"] == "base"
+
+
+def test_bundled_benchmarks_preserve_opposing_medians_and_pair_effect():
+    doc = report()
+    doc["engine"] = {"adapter": "mlxl3"}
+    doc["baseline"]["hardware"] = {"power_source": ["Now drawing from 'AC Power'"]}
+    doc["analysis"]["optimization_registry"] = consult_registry(
+        {"adapter": "mlxl3", "architecture": "inkling2_loop", "commit": "other"}, {"prompt_tokens": 30}
+    )
+    history = summarize_result(doc)["prior_benchmarks"]
+    pack = next(trial for trial in history if "QRG-PACK" in trial["id"])
+    assert pack["outcome"] == "inconclusive"
+    assert pack["metric"] == "Decode throughput" and pack["unit"] == "tok/s"
+    assert [row["label"] for row in pack["conditions"][:2]] == ["Prompt tokens", "Model loading"]
+    assert {row["label"] for row in pack["conditions"]} >= {"Engine revision", "Power"}
+    row = pack["measurements"][0]
+    assert row["control_tps"] == 28.44 and row["candidate_tps"] == 28.50
+    assert row["median_paired_change_pct"] == -1.17

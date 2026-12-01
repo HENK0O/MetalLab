@@ -43,7 +43,8 @@ def _token_identity(quality, adapter):
     return None
 
 
-def _baseline_identity(run):
+def baseline_identity(run):
+    """Fingerprint the measured engine, hardware, workload, settings and output."""
     if run.get("status") != "completed":
         return None
     manifest = run.get("manifest") or {}
@@ -97,7 +98,7 @@ def _baseline_identity(run):
 
 def repeatability(run, prior_runs, objective):
     """Use independent, matching baselines to describe observed spread for one metric."""
-    identity = _baseline_identity(run)
+    identity = baseline_identity(run)
     if not identity:
         return None
     seen_runs = set()
@@ -117,7 +118,7 @@ def repeatability(run, prior_runs, objective):
             or isinstance(value, bool)
             or not math.isfinite(value)
             or value <= 0
-            or (candidate is not run and _baseline_identity(candidate) != identity)
+            or (candidate is not run and baseline_identity(candidate) != identity)
         ):
             if candidate is run:
                 return None

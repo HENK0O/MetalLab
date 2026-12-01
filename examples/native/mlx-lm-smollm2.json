@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "scope": "Pretrained model smoke test on a fresh native process with greedy sampling.",
+  "model": {
+    "repository": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+    "architecture": "llama",
+    "fingerprint": "fdcf9eb41dbf3372380e430c2194b94760bb6914574a526d65034aa174551d8c",
+    "tokenizer_digest": "fd0a430be11d104f032a3f834296eccd1b0e5223eda2697ccf724fd08c9149a9"
+  },
+  "engine": {
+    "kind": "mlx-lm",
+    "commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+    "tree": "20904b65cbcf2edfc382bb721bbdd20999c67fe7",
+    "runtime_digest": "a63b4b196c7f631e30458bc195ee62e472963b7da9ea5e5b9b056e4eaf3fa536",
+    "runtime_info": {
+      "version": "0.32.0",
+      "mlx_version": "0.32.2",
+      "python_source_digest": "8dda5d5fbb248cbfd028a115d1cf8453c855577b65569018f6afb69cb49a027a",
+      "python": "3.12.16",
+      "commit": "44b42cc137763309b0662284ce12d7a95b8c5d99",
+      "dependency_digest": "334047831bbd8e646a2c852fe854c16949b8c443b8724c5fd7f87fcdbef7bbc1"
+    }
+  },
+  "hardware": {
+    "system": "Darwin",
+    "arch": "arm64",
+    "os_build": "26C5047e",
+    "chip": "Apple M5",
+    "memory_bytes": 25769803776,
+    "power_source": [
+      "Now drawing from 'Battery Power'"
+    ]
+  },
+  "workload": {
+    "prompt": "<|im_start|>user\nExplain in two short sentences how a cache helps programs.<|im_end|>\n<|im_start|>assistant\n",
+    "seed": 0,
+    "max_tokens": 16
+  },
+  "prompt_tokens": 20,
+  "effective_config": {
+    "prefill_step_size": 2048,
+    "temperature": 0,
+    "batch": 1,
+    "concurrency": 1,
+    "max_tokens": 16,
+    "seed": 0,
+    "prompt_cache": "cold",
+    "model_cache": "cold",
+    "process": "fresh",
+    "system_file_cache": "uncontrolled",
+    "chat_template": "raw text"
+  },
+  "metrics": {
+    "decode_tps": 354.58233368693857,
+    "prefill_tps": 33.19466725779748,
+    "ttft_ms": 616.209417,
+    "load_ms": 126.547416,
+    "total_ms": 658.512709,
+    "peak_memory_bytes": 286915296
+  },
+  "quality": {
+    "token_ids": [
+      49,
+      13842,
+      28,
+      597,
+      1343,
+      347,
+      253,
+      13842,
+      3500,
+      355,
+      3500,
+      13842,
+      28,
+      314,
+      253,
+      3476
+    ],
+    "token_hash": "64b71e543f987589fc6574f6acb3b5ed8f1ea40f471245a529f2ad8a1664e1c1",
+    "generated_tokens": 16,
+    "stop_reason": "length"
+  }
+}

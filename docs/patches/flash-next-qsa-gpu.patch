@@ -1,0 +1,197 @@
+diff --git a/native/shaders/flash_qsa_sparse_positions.metal b/native/shaders/flash_qsa_sparse_positions.metal
+new file mode 100644
+index 0000000000000000000000000000000000000000..6685ead14e414ae7ac1d87d001d31eb88c38b635
+--- /dev/null
++++ b/native/shaders/flash_qsa_sparse_positions.metal
+@@ -0,0 +1,10 @@
++// The two MLX argsorts supply unique winner IDs and their chronological order.
++// Geometry holds the first position in the incomplete block and the output length.
++uint i = thread_position_in_grid.x;
++if (i >= uint(geometry[1])) return;
++if (i < 2048u) {
++    uint block = winners[chronological[i / 4u]];
++    out[i] = block * 4u + i % 4u;
++} else {
++    out[i] = uint(geometry[0]) + (i - 2048u);
++}
+diff --git a/native/src/flash_support.rs b/native/src/flash_support.rs
+index 7c9c4518bfbdd6fa5c92aace853cb54884a865c8..f49724bda0914d53116d10b32eba4b60e22b0d69 100644
+--- a/native/src/flash_support.rs
++++ b/native/src/flash_support.rs
+@@ -4180,6 +4180,77 @@ pub(crate) fn sparse_qsa_positions(scores: &[f32], length: u32) -> Option<Vec<u3
+     Some(tokens)
+ }
+ 
++/// Scalar launch geometry for the MLX sparse QSA position expansion.
++#[cfg(any(feature = "mlx", test, kani))]
++pub(crate) fn qsa_gpu_positions_geometry(length: i32, blocks: i32) -> Option<(i32, i32)> {
++    if !(2052..=FLASH_MAX_CONTEXT as i32).contains(&length) || blocks != length / 4 {
++        return None;
++    }
++    let tail_start = blocks * 4;
++    Some((tail_start, 2048 + (length - tail_start)))
++}
++
++#[cfg(kani)]
++#[kani::proof]
++fn qsa_gpu_positions_geometry_covers_winners_and_causal_tail() {
++    let length: i32 = kani::any();
++    let blocks: i32 = kani::any();
++    let geometry = qsa_gpu_positions_geometry(length, blocks);
++    let wide_length = i64::from(length);
++    assert_eq!(
++        geometry.is_some(),
++        (2052..=262144).contains(&wide_length) && 4 * i64::from(blocks) == (wide_length & !3)
++    );
++    if let Some((tail_start, positions)) = geometry {
++        let lane: i32 = kani::any();
++        assert!(blocks >= 513 && blocks <= 65536);
++        assert_eq!(i64::from(tail_start), wide_length & !3);
++        assert_eq!(i64::from(positions), 2048 + (wide_length & 3));
++        if (0..positions).contains(&lane) {
++            if lane < 2048 {
++                assert!(lane / 4 < 512);
++                let block: i32 = kani::any();
++                // The MLX argsort is a permutation of the input block IDs.
++                if (0..blocks).contains(&block) {
++                    let token = block * 4 + lane % 4;
++                    assert!(token >= 0 && token < tail_start && token < length);
++                }
++            } else {
++                let token = tail_start + (lane - 2048);
++                assert!(token >= tail_start && token < length);
++            }
++        }
++        kani::cover!(length == 2052 && positions == 2048);
++        kani::cover!(length == 2055 && positions == 2051 && lane == 2050);
++        kani::cover!(length == 262144 && positions == 2048);
++    }
++    kani::cover!(length == 2051 && geometry.is_none());
++    kani::cover!(length == 262145 && geometry.is_none());
++    kani::cover!(length == 4096 && blocks == 1023 && geometry.is_none());
++}
++
++#[cfg(test)]
++#[test]
++fn qsa_gpu_positions_geometry_keeps_every_tail_position() {
++    for &(length, blocks, expected) in &[
++        (2051, 512, None),
++        (2052, 513, Some((2052, 2048))),
++        (2053, 513, Some((2052, 2049))),
++        (2054, 513, Some((2052, 2050))),
++        (2055, 513, Some((2052, 2051))),
++        (4096, 1024, Some((4096, 2048))),
++        (4100, 1025, Some((4100, 2048))),
++        (262143, 65535, Some((262140, 2051))),
++        (262144, 65536, Some((262144, 2048))),
++        (262145, 65536, None),
++        (4096, 1023, None),
++        (-4, -1, None),
++        (i32::MAX, i32::MAX / 4, None),
++    ] {
++        assert_eq!(qsa_gpu_positions_geometry(length, blocks), expected);
++    }
++}
++
+ #[cfg(test)]
+ #[test]
+ fn sparse_qsa_positions_preserve_ties_and_current_tail() {
+diff --git a/native/src/qwen4.rs b/native/src/qwen4.rs
+index 4f6564006233427ccad5c12fdf932bca39dc62ef..7aef347f470a21b3894b7b872cd4f6a6246aa0dd 100644
+--- a/native/src/qwen4.rs
++++ b/native/src/qwen4.rs
+@@ -533,6 +533,7 @@ struct Qsa {
+     stages: Vec<(String, Array)>,
+     #[cfg(test)]
+     sparse_trace: Option<BTreeMap<&'static str, Array>>,
++    gpu_sparse_positions: bool,
+     weights: QsaWeights,
+     state: QsaState,
+ }
+@@ -578,11 +579,18 @@ impl Qsa {
+         });
+         let [small, large] = frequencies;
+         let frequencies = [small?, large?];
++        let gpu_sparse_positions = match std::env::var("MLXL3_FLASH_QSA_GPU_POSITIONS") {
++            Ok(value) if value == "1" => true,
++            Ok(value) if value == "0" => false,
++            Err(std::env::VarError::NotPresent) => false,
++            _ => anyhow::bail!("MLXL3_FLASH_QSA_GPU_POSITIONS must be 0 or 1"),
++        };
+         Ok(Self {
+             #[cfg(test)]
+             stages: Vec::new(),
+             #[cfg(test)]
+             sparse_trace: None,
++            gpu_sparse_positions,
+             weights: QsaWeights {
+                 q: proj("q_proj", 12288)?,
+                 k: proj("k_proj", 512)?,
+@@ -660,6 +668,49 @@ impl Qsa {
+             None => value.try_clone(),
+         }
+     }
++
++    fn sparse_positions(reduced: &Array, length: i32, gpu: bool) -> Result<Array> {
++        let count = length / 4;
++        ensure!(
++            count > 512 && reduced.shape() == [count] && reduced.dtype() == Dtype::Float32,
++            "invalid Flash sparse QSA scores or length"
++        );
++        // Keep the first stable MLX sort and its cutoff, including the ordering of tied scores.
++        let winners = reduced.argsort()?.slice(0, count - 512, count)?;
++        if gpu
++            && let Some((tail_start, positions)) =
++                crate::flash_support::qsa_gpu_positions_geometry(length, count)
++        {
++            let chronological = winners.argsort()?;
++            return array::metal_kernel(
++                "mlxl3_flash_qsa_sparse_positions",
++                &["winners", "chronological", "geometry"],
++                &["out"],
++                "",
++                include_str!("../shaders/flash_qsa_sparse_positions.metal"),
++                &[
++                    &winners,
++                    &chronological,
++                    &Array::from_i32(&[tail_start, positions], &[2])?,
++                ],
++                &[vec![positions]],
++                &[Dtype::UInt32],
++                [positions, 1, 1],
++                [256, 1, 1],
++            )?
++            .pop()
++            .context("missing Flash sparse QSA positions");
++        }
++        let mut blocks = winners.to_u32()?;
++        blocks.sort_unstable();
++        let mut tokens = Vec::with_capacity(2051);
++        for block in blocks {
++            tokens.extend(block * 4..block * 4 + 4);
++        }
++        tokens.extend((count * 4..length).map(|i| i as u32));
++        Array::from_u32(&tokens, &[tokens.len() as i32])
++    }
++
+     fn forward(&mut self, x: &Array) -> Result<Array> {
+         #[cfg(test)]
+         let _profile = crate::flash_profile::span("qsa_build");
+@@ -715,16 +766,7 @@ impl Qsa {
+             let reduced=array::metal_kernel(&format!("mlxl3_flash_qsa_scores_{count}"),&["scores"],&["out"],&format!("#define BLOCKS {count}\n"),
+                 "uint i=thread_position_in_grid.x;if(i<BLOCKS){float value=0;for(uint h=0;h<4;h++)value+=max(scores[h*BLOCKS+i],0.0f);out[i]=value*0.08838834764831844f;}",
+                 &[&scores],&[vec![count]],&[Dtype::Float32],[count,1,1],[32,1,1])?.remove(0);
+-            let mut blocks = reduced.argsort()?.slice(0, count - 512, count)?.to_u32()?;
+-            blocks.sort_unstable();
+-            let mut tokens = Vec::with_capacity(2051);
+-            for block in blocks {
+-                for step in 0..4 {
+-                    tokens.push(block * 4 + step);
+-                }
+-            }
+-            tokens.extend((count * 4..offset + 1).map(|i| i as u32));
+-            let selected = Array::from_u32(&tokens, &[tokens.len() as i32])?;
++            let selected = Self::sparse_positions(&reduced, offset + 1, self.gpu_sparse_positions)?;
+             #[cfg(test)]
+             if let Some(t) = &mut self.sparse_trace {
+                 t.insert("index_scores", reduced.try_clone()?);

@@ -95,6 +95,18 @@ def experiment(item):
             "base": (item.get("review") or {}).get("base"),
             "configuration_delta": item.get("delta", {}),
         },
+        **(
+            {
+                "external_comparison": {
+                    "provenance": "Imported paired measurements",
+                    "candidate": select(item["candidate"], ("revision", "runtime_digest")),
+                    "conditions": select(item["comparison_conditions"], ("power", "model_state")),
+                    "token_evidence": item["token_evidence"],
+                }
+            }
+            if item.get("source") == "external_comparison"
+            else {}
+        ),
     }
 
 

@@ -59,9 +59,26 @@ function App() {
   const latest = useRef(0);
   const closeMenu = useRef<HTMLButtonElement>(null);
   const openMenu = useRef<HTMLButtonElement>(null);
+  const dismissMenu = useCallback(() => {
+    setMenu(false);
+    openMenu.current?.focus();
+  }, []);
   useEffect(() => {
-    if (menu) closeMenu.current?.focus();
-  }, [menu]);
+    if (!menu) return;
+    closeMenu.current?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector("dialog[open]")
+      ) {
+        event.preventDefault();
+        dismissMenu();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [menu, dismissMenu]);
   const refresh = useCallback(async () => {
     const version = ++latest.current;
     try {
@@ -175,7 +192,10 @@ function App() {
       >
         Skip to content
       </a>
-      <aside className={"sidebar " + (menu ? "expanded" : "")}>
+      <aside
+        id="workspace-navigation"
+        className={"sidebar " + (menu ? "expanded" : "")}
+      >
         <div className="brand-row">
           <a href={link("Runs")} aria-label="MetalLab runs">
             <Brand />
@@ -183,10 +203,7 @@ function App() {
           <button
             className="menu-close icon-button"
             ref={closeMenu}
-            onClick={() => {
-              setMenu(false);
-              openMenu.current?.focus();
-            }}
+            onClick={dismissMenu}
             aria-label="Close navigation"
           >
             <X size={18} />
@@ -244,6 +261,7 @@ function App() {
             className="menu-open icon-button"
             ref={openMenu}
             aria-expanded={menu}
+            aria-controls="workspace-navigation"
             aria-label="Open navigation"
             onClick={() => setMenu(!menu)}
           >

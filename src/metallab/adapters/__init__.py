@@ -554,6 +554,7 @@ def benchmark(
             effective.update(
                 context_length=result["raw"]["ready"].get("context_limit") or context,
                 mcp=False,
+                reuse_prompt_cache=req["reuse_prompt_cache"],
                 **requested.model_dump(exclude_none=True),
             )
             if profile and runtime_profile is not None:

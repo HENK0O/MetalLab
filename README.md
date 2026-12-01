@@ -4,7 +4,20 @@ MetalLab is a local investigation workspace for maintainers of Apple Silicon inf
 
 ![A completed synthetic baseline in MetalLab showing prefill, decode, first-token latency, allocator memory and phase timing](docs/screenshot.png)
 
-## Start the application
+## Install MetalLab
+
+**[Download MetalLab v0.1.0a2 (.whl)](https://github.com/HENK0O/metallab/releases/download/v0.1.0a2/metallab-0.1.0a2-py3-none-any.whl)**
+
+You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv tool install ./metallab-0.1.0a2-py3-none-any.whl
+metallab serve --open
+```
+
+MetalLab opens the local workspace in your browser. **Setup** looks for compatible models on your Apple Silicon Mac. Choose one and select **Measure model**. If your model is in a custom folder, use **Search a specific folder**. **Try the demo** works before you have a model or engine installed.
+
+## Build from source
 
 From a clean checkout, use Python 3.11 or later, uv, Git and Node 22.12 or later. The development build was verified with Python 3.12, Node 24 and npm 11. Initial dependency installation requires network access.
 
@@ -17,11 +30,13 @@ npm --prefix web run build
 uv run metallab serve --open
 ```
 
-Open **Setup** and choose a checkpoint under **Model configuration**. Use **Find local models** to discover one. MetalLab looks for a local checkout matching the runtime's Git revision. Once **Engine source** is connected, select **Find optimizations**. MetalLab uses saved MLXL3 Desktop settings when available. The progress view offers **Stop and save report**, and the result explains the first experiment to try.
+Open **Setup**. MetalLab scans common model folders when the workspace has no registered models and remembers your model choice. Use **Measure model** for a fresh-process baseline. Use **Investigate performance** with a matching engine checkout to review the code alongside the baseline. The launch screen shows the profile, objective and workload. **Advanced options** contains the overrides.
 
-Research compares concrete implementation paths, tests and historical outcomes against the measured workload. Enable **Search public papers and upstream code** for a bounded search that adapts to the evidence found. The report identifies which references apply to the selected operation and what to measure next.
+Select **Analyze this measurement** when your saved run already has the engine source and settings needed for a report. **Start a new investigation** measures the workload and profile displayed in its setup.
 
-Select **Load fixture workspace** in a separate workspace to try a synthetic baseline. After installation, start with the last command above. An installed, prebuilt wheel starts with `metallab serve --open` and needs only Python at runtime.
+The progress view offers **Stop and save report**. The report shows the measured baseline, the evidence to collect for the proposed operation and prior benchmark conditions. **Copy experiment brief** hands the proposal to a coding agent. From **Verify this proposal**, run a paired comparison between two registered compatible MLXL3 builds. **Advanced · import external comparison** accepts measurements captured elsewhere. Enable **Search public papers and upstream code** in **Advanced options** to use public references alongside local evidence.
+
+For developer fixture runs, use a separate workspace.
 
 ```sh
 uv run metallab --workspace ~/.metallab-demo serve --fixture --open
@@ -36,6 +51,8 @@ The [native measurements](examples/native/) include a guided MLX-LM prefill expe
 ## Guides
 
 - [Native engine setup, compatibility and physical observations](docs/adapters.md)
+- [Compare two registered MLXL3 builds](docs/guided-comparisons.md)
+- [Import paired evidence from a report](docs/external-comparisons.md)
 - [CLI walkthrough, agent lifecycle, backups and report replay](docs/operations.md)
 - [Benchmark protocol, quality gates and uncertainty](docs/methodology.md)
 - [Source evidence, coverage and anchored references](docs/evidence.md)

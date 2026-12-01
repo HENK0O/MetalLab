@@ -1,5 +1,15 @@
 # Revision evidence and paired decisions
 
+## Benchmarked optimization candidates
+
+The research agent consults a versioned registry of completed A/B experiments when it reviews an engine. Entries identify the intervention, source revisions, model, chip and workload. Each includes paired results, quality checks, artifact digests and the conditions for a new comparison. [Optimization registry](../src/metallab/science/optimization_registry.json)
+
+The JSON and Markdown reports include trials for the selected adapter and model architecture. Each trial lists known differences and missing observations for the current run. A matching source symbol links the proposed experiment to earlier work on that function. Two changes in the same function can have different effects.
+
+When local model research is enabled, the model also receives a bounded selection of trial results, prioritizing the current optimization objective and matching conditions. These records describe the tested intervention and how to validate it on another model. They contain no excerpts from the selected local checkout.
+
+A `validated` outcome records a gain under the tested conditions. A `rejected` outcome records a decision against adopting the measured intervention. An `inconclusive` outcome preserves a signal whose sign or magnitude needs confirmation. The registry supplies historical evidence for review. Adoption requires a new paired comparison on the intended model and runtime, including output, latency and memory checks.
+
 ## What a search result identifies
 
 Registration resolves a local branch, tag or commit to one SHA. MetalLab copies the selected commit and its complete tree into a private Git object store, makes a detached baseline and retains up to 120 ancestor commit subjects. The selection can come from a linked worktree. The original index, refs and uncommitted files stay in place. A shallow source may have fewer history records. The owned repository configures Git to materialize every tracked symbolic link as a regular file containing its target text. The evidence index skips these entries, and patch review rejects edits to their Git link mode. Missing submodule content, LFS pointers and oversized trees produce explicit preflight errors. The owned copy is offline and shallow at the selected commit. Its baseline source files are read-only. [Git worktrees](https://git-scm.com/docs/git-worktree)

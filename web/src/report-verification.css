@@ -1,0 +1,61 @@
+.comparison-result-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.comparison-results h4 {
+  margin: 0 0 3px;
+}
+
+.verification-thresholds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0;
+  padding: 10px 0;
+  border-block: 1px solid var(--line);
+  font-size: 0.83rem;
+}
+
+.verification-thresholds dt {
+  color: var(--muted);
+}
+
+.verification-thresholds dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.report-verification .action-form {
+  padding: 0;
+  gap: 10px;
+}
+
+.report-verification .action-form :is(select, input[type="file"]) {
+  max-width: 28rem;
+}
+
+.external-comparison-body,
+.verification-evidence > div {
+  display: grid;
+  gap: 9px;
+  margin-top: 9px;
+}
+
+.verification-evidence ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.verification-progress {
+  display: grid;
+  gap: 10px;
+}
+
+.verification-progress progress {
+  width: min(100%, 24rem);
+  accent-color: var(--accent);
+}

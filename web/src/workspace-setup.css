@@ -10,7 +10,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 10px 12px;
   align-items: end;
-  padding: 20px 22px 12px;
+  padding: 18px 22px 10px;
 }
 .model-picker > .action-form > .form-footer {
   grid-column: 2;
@@ -20,6 +20,7 @@
   min-height: 38px;
 }
 .model-picker select,
+.launch-workload select,
 .research-launch .launch-options select {
   appearance: none;
   min-height: 38px;
@@ -33,14 +34,12 @@
   background-size: 4px 4px;
   background-repeat: no-repeat;
 }
-.model-picker > .action-form > .error,
-.model-search-options {
+.model-picker > .action-form > .error {
   grid-column: 1/-1;
 }
 .model-search-options,
-.benchmark-only,
 .configuration-row p,
-.configuration-source > span,
+.configuration-source [role="status"] > span,
 .model-metadata,
 .model-status {
   font-size: 0.82rem;
@@ -49,8 +48,15 @@
 .model-search-options label {
   margin-top: 8px;
 }
-.model-search-options summary,
-.benchmark-only summary {
+.model-picker > .model-search-options {
+  padding: 5px 0 11px;
+  margin-inline: 22px;
+  border: 0;
+}
+.model-search-options .action-form {
+  padding: 10px 0 0;
+}
+.model-search-options summary {
   cursor: pointer;
 }
 .model-metadata,
@@ -59,23 +65,57 @@
   padding: 0 22px 11px;
   line-height: 1.5;
 }
-.model-configuration .research-launch > .action-form,
-.optimization-progress .research-launch > .action-form {
-  padding: 0 22px 17px;
+.research-launch > .launch-plan {
+  display: grid;
   gap: 12px;
+  padding: 0 22px 17px;
+}
+.launch-source-note {
+  overflow-wrap: anywhere;
+}
+.launch-workload {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px 15px;
+  align-items: end;
+}
+.launch-workload label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+.launch-workload .note {
+  padding-bottom: 4px;
+}
+.launch-actions {
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+}
+.launch-actions > .action-form {
+  padding: 0;
+  gap: 7px;
+  min-width: 0;
+}
+.launch-actions .note,
+.launch-workload .note,
+.launch-source-note {
+  margin: 0;
+  line-height: 1.45;
 }
 .model-configuration-rows {
-  border-block: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(125px, 1fr) minmax(0, 2fr);
+  column-gap: 15px;
+  border-top: 1px solid var(--line);
 }
 .configuration-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 13px 0;
-}
-.configuration-row + .configuration-row {
-  border-top: 1px solid var(--line);
+  align-content: start;
+  gap: 4px;
+  padding-top: 10px;
 }
 .configuration-row > span {
   font-size: 0.82rem;
@@ -111,9 +151,50 @@
 .configuration-source > div {
   min-width: 0;
 }
+.configuration-source .source-recovery {
+  min-height: 27px;
+  padding: 3px 8px;
+  font-size: 0.78rem;
+}
 .research-launch .launch-options {
-  padding: 4px 0;
-  border: none;
+  padding: 11px 22px;
+  border-bottom: 0;
+}
+.launch-options label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  font-size: 0.83rem;
+  font-weight: 600;
+}
+.launch-options :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%;
+  background-color: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--control-line);
+  border-radius: 4px;
+  padding: 8px 10px;
+  min-height: 38px;
+  font-weight: 400;
+}
+.launch-options textarea {
+  resize: vertical;
+}
+.launch-options label.check-option {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.launch-options .check-option input {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent-button);
 }
 .launch-options > .fields,
 .launch-options > .disclosure,
@@ -123,11 +204,6 @@
 .launch-options .plan-options {
   border-bottom: 0;
 }
-.benchmark-only {
-  border-top: 1px solid var(--line);
-  padding: 11px 22px;
-}
-.benchmark-only .action-form,
 .repository-editor .action-form {
   padding: 12px 0 0;
 }
@@ -147,22 +223,41 @@
 .new-investigation {
   margin-bottom: 18px;
 }
+.demo-preview p {
+  margin: 8px 0 0;
+  font-size: 0.87rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.demo-decision {
+  margin: 17px 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--control-line);
+  background: var(--soft);
+}
+.demo-preview .disclosure {
+  margin-top: 12px;
+}
 @media (max-width: 640px) {
   .model-picker > .action-form {
     padding: 15px 14px 10px;
   }
-  .model-configuration .research-launch > .action-form,
-  .optimization-progress .research-launch > .action-form {
+  .research-launch > .launch-plan,
+  .research-launch .launch-options {
     padding-inline: 14px;
   }
   .model-metadata,
-  .model-status,
-  .benchmark-only {
+  .model-status {
     padding-inline: 14px;
   }
-  .configuration-row {
-    grid-template-columns: 70px minmax(0, 1fr);
-    gap: 8px;
+  .model-picker > .model-search-options {
+    margin-inline: 14px;
+  }
+  .model-configuration-rows {
+    grid-template-columns: minmax(75px, 1fr) minmax(0, 2fr);
+  }
+  .launch-workload {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .manual-source-actions {
@@ -173,4 +268,12 @@
 }
 .repository-editor .repository-confirm {
   margin-top: 14px;
+}
+.model-preparation-command {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.measurement-next-step > .note {
+  margin-top: 0;
 }

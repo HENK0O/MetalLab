@@ -1,0 +1,1408 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "METALLAB-Q36-GROUPED-EVAL-20261128",
+      "title": "Evaluate the final and checkpoint prefill heads together",
+      "outcome": "inconclusive",
+      "mechanisms": ["prefill", "synchronization"],
+      "target": {"path": "native/src/qwen35.rs", "symbol": "forward_mtp_grouped"},
+      "intervention": "Submit both independent logits arrays in one Array::eval_many call when a grouped prefill span crosses a saved checkpoint.",
+      "scope": {
+        "adapter": "mlxl3", "architecture": "qwen3_5_moe", "chip": "Apple M5",
+        "model": "Qwen3.6-35B-A3B EXL3 2.49 bpw", "memory_gib": 24,
+        "model_fingerprint": "898fccf2ea1da200c018e3042d6f3b7d191dac12ee0b4e3cdb04a41a63da3974",
+        "mtp_depth": 3, "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "prefill_tps", "prompt_tokens": [24, 329, 841], "max_tokens": 64,
+        "temperature": 0, "context_length": 262144, "reuse_prompt_cache": true,
+        "activation": "A grouped prefill span must contain an interior 256-token checkpoint. The 24-token control and the decode loop never enter the changed branch."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "dcae6fd6f9898410460b24fb21cd656ece0b26db",
+        "quality": "The GPU oracle matched final and checkpoint logits, residuals, continuation and 80 state buffers. A 329-token replay reused 256 tokens with identical generation and MTP counters.",
+        "trials": [
+          {"process": "fresh", "pairs": 4, "prompt_tokens": 329, "median_paired_change_pct": 2.46},
+          {"process": "fresh", "pairs": 4, "prompt_tokens": 841, "median_paired_change_pct": 8.26},
+          {"process": "resident", "pairs": 2, "prompt_tokens": 329, "paired_changes_pct": [3.44, 0.68]},
+          {"process": "resident", "pairs": 2, "prompt_tokens": 841, "paired_changes_pct": [7.86, 0.41]}
+        ],
+        "artifact_sha256": {
+          "candidate.patch": "800e4db25ddaea50f4579e440139a107889d12136cf7a70f7992f455fac320c1",
+          "summary.json": "3ab2f6a19b4647f4464879e0e7f261d9c2b7de873ca6d370e45dd2ee6740b01d",
+          "measurements.jsonl": "0769b526a476dfc54a4e9b07843d33b8487409b7d2d4c9fb89ccae96aea23572",
+          "resident.jsonl": "0a14b8c6000436f5eb4989b74a48fb7053895a0aa3e5dcdd6ae38c5855bb42c6"
+        }
+      },
+      "summary": "Four cold 841-token pairs favored prefill by a median 8.26%. The two resident block pairs showed 7.86% and 0.41% while the power source changed. The prefill gain needs replication. The change cannot accelerate the measured decode path.",
+      "validation": "Reproduce the cache-enabled prefill branch with a 329-token cold prompt and require 256 tokens reused on replay. Compare bit-exact state and generation, matched resident blocks on stable power, time to first token and peak memory."
+    },
+    {
+      "id": "METALLAB-Q36-MTP-VERIFY-READBACK-20261128",
+      "title": "Defer MTP verifier synchronization to exact greedy token readback",
+      "outcome": "rejected",
+      "mechanisms": ["speculation", "synchronization"],
+      "target": {"path": "native/src/mtp.rs", "symbol": "advance_sampled"},
+      "intervention": "Submit target verifier logits asynchronously and wait at the existing greedy token-ID readback. Preserve draft verification, cache repair and the sampled fallback.",
+      "scope": {
+        "adapter": "mlxl3", "architecture": "qwen3_5_moe", "chip": "Apple M5",
+        "model": "Qwen3.6-35B-A3B EXL3 2.49 bpw", "memory_gib": 24,
+        "model_fingerprint": "898fccf2ea1da200c018e3042d6f3b7d191dac12ee0b4e3cdb04a41a63da3974",
+        "mtp_depth": 3, "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "decode_tps", "prompt_tokens": [24, 841], "max_tokens": 64,
+        "temperature": 0, "context_length": 262144, "reuse_prompt_cache": false,
+        "activation": "Greedy MTP verification reached 19 blocks on the short prompt and 18 on the long prompt. Each request generated 64 tokens, including 63 timed decode tokens."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "b5b74d85c3d40580228c7a42b3f6a7c313c5f92a",
+        "quality": "Two physical tests checked greedy token IDs and exact cache state. All 29 bridge comparisons matched generated text, ordered token digest, count, stop reason and MTP counters.",
+        "trials": [
+          {"process": "fresh", "pairs": 4, "prompt_tokens": 24, "median_paired_change_pct": -0.39},
+          {"process": "resident", "pairs": 4, "prompt_tokens": 24, "median_paired_change_pct": -0.44},
+          {"process": "resident", "pairs": 4, "prompt_tokens": 841, "median_paired_change_pct": 1.03}
+        ],
+        "artifact_sha256": {
+          "candidate.patch": "59c87b69e1d0cb09c387509f33c9eb9ae85cbb5794fa52ca8629ad39bae04b21",
+          "summary.json": "93b0f1070fd6f8f3a6c083422d2457401f7db34fc5ca6b5d415b8d3de4e0598e",
+          "fresh.jsonl": "46c1cab842ae6b8b7e2fe4ec789735f0e971a708bf046489bdcb1fed243c08b5",
+          "resident.jsonl": "fd3f3a91da4d77736a553c46456ba8188c564f583ca54680501f7a5ba7f0519f"
+        }
+      },
+      "summary": "The short-prompt median decode change was −0.39% cold and −0.44% resident. The 841-token resident median was +1.03% with control drift and mixed pair results. These measurements rejected promotion as a decode optimization on this setup.",
+      "validation": "Before revisiting, demonstrate a changed synchronization bottleneck. Confirm greedy token IDs, target and draft caches and MTP counters, then compare interleaved resident blocks on controlled power and held-out prompts."
+    },
+    {
+      "id": "METALLAB-Q36-MTP-QKV-SHARED-20261128",
+      "title": "Share packed QKV and Z weight tiles across four MTP verification rows",
+      "outcome": "inconclusive",
+      "mechanisms": ["quantized_matmul", "speculation"],
+      "target": {"path": "native/src/linear.rs", "symbol": "forward_qmv_batch", "owner": "Exl3Group"},
+      "intervention": "In Exl3Group::forward_qmv_batch, admit the existing four-row shared layout when lane order is active, the device is M5 and q36_qkv_lane matches four rows, input width 2048, EXL3 K4 MCG and projection widths [8192, 4096]. Use MB4/NT1 with one row group in place of MB2/NT2 with two row groups. Keep the existing packed weights, preparation, accumulation and fallback.",
+      "scope": {
+        "adapter": "mlxl3", "architecture": "qwen3_5_moe", "chip": "Apple M5",
+        "model": "Qwen3.6-35B-A3B EXL3 2.49 bpw", "memory_gib": 24,
+        "model_fingerprint": "898fccf2ea1da200c018e3042d6f3b7d191dac12ee0b4e3cdb04a41a63da3974",
+        "mtp_depth": 3, "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "decode_tps", "prompt_tokens": [24, 841], "max_tokens": 64,
+        "temperature": 0, "context_length": 262144, "reuse_prompt_cache": false,
+        "activation": "The GDN QKV+Z path activates only in four-row verification. The candidate dispatched the new kernel for 180 QKV+Z calls in each 32-token profile and retained the stock 2048-to-12288 kernel for 60 other calls."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "7a02d8d14f9db7f9d2d0a69f80221febd5e13455",
+        "quality": "Three physical tests matched projection bits, verifier logits, 80 state buffers and greedy MTP caches. Output and MTP acceptance counters matched in all 29 bridge comparisons on battery and all 72 paired requests, including warmups, in the resident AC confirmation.",
+        "profiling": {
+          "method": "Metal GPU timestamps around single-dispatch command buffers during a 32-token MTP decode. The split diagnostic changes scheduling. The uninstrumented A/B measures generation throughput.",
+          "top_stock_pipeline": "grouped_batch_2048_12288_4_1_2_2_8_1",
+          "top_stock_dispatches": 240,
+          "top_stock_envelope_sum_ms": 39.711,
+          "qualified_dispatches_per_profile": 180,
+          "qualified_paired_time_change_pct": [5.15, -10.14]
+        },
+        "trials": [
+          {"process": "fresh", "pairs": 4, "prompt_tokens": 24, "control_tps": 75.84, "candidate_tps": 80.56, "median_paired_change_pct": 6.97, "paired_range_pct": [-1.21, 10.47]},
+          {"process": "resident", "pairs": 4, "prompt_tokens": 24, "control_tps": 71.17, "candidate_tps": 70.33, "median_paired_change_pct": 1.53, "paired_range_pct": [-3.47, 5.88]},
+          {"process": "resident", "pairs": 4, "prompt_tokens": 841, "control_tps": 67.44, "candidate_tps": 67.68, "median_paired_change_pct": 4.22, "paired_range_pct": [-4.51, 13.18]},
+          {
+            "campaign": "resident-ac-confirmation", "process": "resident", "power": "verified_ac",
+            "pairs": 12, "timed_requests_per_arm": 24, "prompt_tokens": 24,
+            "control_tps": 61.65, "candidate_tps": 64.19, "median_paired_change_pct": 0.71,
+            "paired_changes_pct": [-5.67, 3.99, -0.80, -0.15, 8.96, 9.78, -11.33, 1.92, -2.10, 4.38, -5.95, 1.57],
+            "paired_median_interval_pct": [-5.67, 4.38], "order_statistic_confidence_pct": 96.142578125,
+            "median_by_order_pct": {"AB": -3.89, "BA": 2.96}
+          },
+          {
+            "campaign": "resident-ac-confirmation", "process": "resident", "power": "verified_ac",
+            "pairs": 12, "timed_requests_per_arm": 24, "prompt_tokens": 841,
+            "control_tps": 64.93, "candidate_tps": 66.47, "median_paired_change_pct": 0.63,
+            "paired_changes_pct": [-3.81, 5.32, -0.84, 0.33, 0.94, -0.81, -6.99, 0.94, -1.23, 3.29, 3.04, 4.57],
+            "paired_median_interval_pct": [-1.23, 3.29], "order_statistic_confidence_pct": 96.142578125,
+            "median_by_order_pct": {"AB": -1.03, "BA": 2.11}
+          }
+        ],
+        "resident_ac_confirmation": {
+          "method": "Six AB and six BA block pairs, one warmup and two timed requests per arm and prompt in each resident block. The paired median interval uses the third and tenth of the twelve paired block effects.",
+          "control_binary_sha256": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate_binary_sha256": "88d1e2781c5e4f810803c7214511827c42307f19e8845799d65cabac2b2e640a",
+          "verified_ac_observations": 467,
+          "max_power_observation_gap_seconds": 1.12,
+          "battery_charge_pct": [52, 60]
+        },
+        "artifact_sha256": {
+          "candidate.patch": "b83724ec4a5532e732ff3e131f5ff4510e1685854a0557f9de3205a52a8799b6",
+          "single-op.gpu-summary.json": "ed817f5397a75740b0243ebec1d0b9c2ea24dda63b7aff7913947602843cfffa",
+          "kernel-summary.json": "5a492211881db0697a7151fef4c2a278de7214df65fa7636e2e7aba19693ccf6",
+          "speed-summary.json": "4316e718814825c1bb94b0bf182b130a8fd2d04cc12d3c0dce0b8dbdca760ae3",
+          "fresh.jsonl": "9f6c4220a1f44a7e2cfde6a9330324832dadda4c09e8728c1978813c703d74b8",
+          "resident.jsonl": "3b6958599442266f930e5d2074f8ff4a0af3806bbc13c5fbb577b96c5116ac68",
+          "resident-ac.jsonl": "4983e71630d327ef3ce900c269c5148a664a3a71bb837f063e072e3eeb70709c",
+          "resident-ac-summary.json": "39269252e69ad9781522259ca35c8e1cdc76c1c68c292e18e0b142aaec54ad78",
+          "ac-power.jsonl": "d76325c222ed8fe5cd32da987d926081e29a49b52a991df77f8798fc6286312b"
+        }
+      },
+      "summary": "The earlier cold short-prompt test on battery showed a median paired increase of 6.97%. The same binaries on verified AC with the model resident gave +0.71% over 12 pairs on the reference prompt (96.14% interval −5.67% to +4.38%) and +0.63% on the holdout (−1.23% to +3.29%). Both intervals include zero and exclude +7% under this protocol. AB and BA medians had opposite signs on both prompts. A reproducible gain remains inconclusive.",
+      "validation": "Confirm the exact grouped weight layout, four-row dispatch and lane input preparation before adapting this change. Recheck projection and cache parity, then compare the kernel and uninstrumented resident decode on stable power across primary and held-out requests."
+    },
+    {
+      "id": "METALLAB-INK2M-AFFINE8-T1-SG4-20261128",
+      "title": "Use four SIMD groups for single-row affine 8-bit Inkling projections",
+      "outcome": "rejected",
+      "mechanisms": ["quantized_matmul"],
+      "target": {"path": "native/src/inkling2.rs", "symbol": "forward_rows", "owner": "Linear"},
+      "intervention": "Route the qualifying one-row FP16 projections with group size 64 through the existing fast QMV arithmetic in native/shaders/inkling_qmv_rows.metal. Use four 32-lane SIMD groups per threadgroup and 16 output columns per block in place of two groups and eight columns. Qualify only 2304-to-384/1024/3072 and 3072-to-2304 projections on the M5 GPU. Preserve the dot product and reduction order, affine weights and stock fallback.",
+      "scope": {
+        "adapter": "mlxl3", "architecture": "inkling2_loop", "chip": "Apple M5",
+        "model": "Inkling 2 Mini EXL3 3.33 bpw", "memory_gib": 24,
+        "model_fingerprint": "8d70ffb7c229371420e75106ee0cff6cb811589ecfc3e3a1e70400da7100b968",
+        "model_revision": "d1248f8abc322dbaf82cd571f6e7eaca9f7d6dee",
+        "mtp_depth": 0, "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "decode_tps", "prompt_tokens": [41, 45], "max_tokens": 64,
+        "temperature": 0, "context_length": 1048576, "reuse_prompt_cache": false,
+        "lookup": true, "dflash2": false, "dspark": false, "memory_saver": false,
+        "prompts": {
+          "primary": "Explain how a program cache can make repeated reads faster. Give one concrete example and explain three tradeoffs in short paragraphs.",
+          "holdout": "Write a Python function that returns the first repeated integer in a list. Include the function, two tests, and a short explanation of its time complexity."
+        },
+        "activation": "In the 32-token Metal diagnostic, the candidate dispatched 2016 qualified kernels across four shapes. The stock fast kernel still covered 336 sink projections. The Qwen EXL3 target and its 4-bit draft do not exercise this Inkling affine 8-bit branch."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "475256fa660a1cbcbf218ee682608aed51859f64",
+        "runtime": "MLXL3 Desktop 2.0.39 saved lookup settings, with matched release rebuilds of the engine and byte-identical MLX libraries. The app's native context selection resolved to 1048576 tokens in both arms.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "aabadd6ec17496a8512111e152128d0dd28f7291db6ba72bef5d09198a579b1f"
+        },
+        "quality": "On the physical M5 GPU, the output was finite and matched stock MLX bit for bit on six real checkpoint projections covering four shapes and three inputs each. The CPU dispatch geometry proof passed all 18 checks and both coverage properties. All 48 paired bridge comparisons, including warmups, matched ordered token hashes, generated text, token count, stop reason and lookup counters. Each response generated 64 tokens, with 63 in the measured decode interval.",
+        "lookup_evidence": {
+          "primary": {"token_hash": "9dc48cc563fa5581", "blocks": 5, "proposed": 20, "accepted": 18},
+          "holdout": {"token_hash": "b04c73cdb0168996", "blocks": 3, "proposed": 9, "accepted": 7},
+          "gpu_profile": {"token_hash": "67a47cd560418c3c", "blocks": 5, "proposed": 16, "accepted": 16}
+        },
+        "profiling": {
+          "method": "GPU timestamps for one-dispatch Metal command buffers in a 32-token decode on the 41-token prompt. Single-primitive mode changes scheduling and envelopes include command overhead. Compare cumulative durations for the same dispatch family, including the unchanged sink fallback. The uninstrumented bridge measures generation throughput.",
+          "top_stock_pipeline": "affine_qmv_fast_float16_t_gs_64_b_8_batch_0",
+          "top_stock_dispatches": 2352, "top_stock_envelope_sum_ms": 93.257,
+          "initial_share_of_single_dispatch_envelope_sum_pct": 14.66,
+          "qualified_dispatches_per_profile": 2016, "unmodified_sink_dispatches_per_profile": 336,
+          "family_envelope_pairs_ms": [
+            {"condition": "Initial capture", "control": 93.257, "candidate": 96.200},
+            {"condition": "Reversed order, battery at both completions", "control": 96.751, "candidate": 106.788},
+            {"condition": "Reversed order, monitored battery", "control": 101.850, "candidate": 103.429}
+          ]
+        },
+        "resident_protocol": "Each arm loaded one model and served six sequential requests per block. Each prompt had one warmup and two timed requests. Four pairs per campaign ran in AB, BA, AB, BA order. The timed ratios were reduced within pairs before computing the reported median.",
+        "trials": [
+          {"process": "resident", "power": "AC, AC, transition to battery, battery", "pairs": 4, "prompt_tokens": 41, "paired_changes_pct": [-1.93, 4.77, -2.95, -1.51], "median_paired_change_pct": -1.72},
+          {"process": "resident", "power": "AC, AC, transition to battery, battery", "pairs": 4, "prompt_tokens": 45, "paired_changes_pct": [-0.63, 4.95, -0.44, -3.89], "median_paired_change_pct": -0.53},
+          {"process": "resident", "power": "monitored battery", "pairs": 4, "prompt_tokens": 41, "control_tps": 28.60, "candidate_tps": 27.66, "paired_changes_pct": [-7.80, -0.29, -6.02, 0.16], "median_paired_change_pct": -3.16},
+          {"process": "resident", "power": "monitored battery", "pairs": 4, "prompt_tokens": 45, "control_tps": 24.60, "candidate_tps": 23.67, "paired_changes_pct": [-6.17, -1.82, -5.96, 0.83], "median_paired_change_pct": -3.89}
+        ],
+        "controlled_power": {"source": "Battery Power", "battery_pct": 80, "observations": 200, "max_observation_gap_seconds": 1.028},
+        "allocator_peak_bytes": {"control": 13903836020, "candidate": 13903852404},
+        "artifact_sha256": {
+          "candidate.patch": "5370992a2c5820727b5e4caff04c6541d9702b0aa8a7b18714da59cbcf66043c",
+          "gpu-quality.log": "94bcd4b62e75034db447f8cad51d7a83c262711a387e8e0f52bfe2668437b02a",
+          "kani.log": "d831f6dee6e0fb211d03b3b9e2679838252f878f9b3f36fa693ba3b5aec0dc1e",
+          "stock-single.summary.json": "06559a46bb9839897c3efbe671fce642a8f474874b61bac0ae2087cc4c9cc533",
+          "variant-single.summary.json": "26c6def6fb4e2a3094b3ac1b05a25079c7eecdac330b9697f109731a62f82d70",
+          "stock-repeat.summary.json": "fade2acfd784934e8ecb5df6ec465a6adc6123f69dd47b85d3fbc1f5952afa33",
+          "variant-repeat.summary.json": "313d7ab79555a7426f146fd5d711e04c07c4094ec2e0adb446873e5a5e630f0b",
+          "stock-battery.summary.json": "570404befd6cba83eea18532ac3667d7672bae6ea646d733a6fcccb15f00ef47",
+          "variant-battery.summary.json": "77c21197cb31b69f09787ebc631840b3880326defa27bc5c1249e7408c9a3fda",
+          "resident.jsonl": "6c274629a15220867a021956f49885dfe68f6d3680bfc5c4508522b06b088e5a",
+          "resident-battery.jsonl": "43c45d9abb6cb4d17b960b1606414756b6778222588cfdc77b5e2e4d0570c4a2",
+          "resident-battery.power.jsonl": "d1425658962d35ca171ff7a7eb7ec2bade07a877fcdd7374d8992d64d7acccd4",
+          "stock-battery.power.jsonl": "9093ced4ab4d38d2fe417989b2a086b280fb0e34ab9627095e3cb8adca7308e3",
+          "variant-battery.power.jsonl": "f2ab98b9a34aa1bb29f947be5fd5a26427a0d64b477fbb7992080fb48e51abf5",
+          "summary.json": "218cfa0e1678abc13e3723437efa1adc6319beedc3388445ce545ec07a8f13ed"
+        }
+      },
+      "summary": "Four resident pairs on monitored battery gave median paired decode changes of −3.16% on the reference prompt and −3.89% on the holdout. The affected affine dispatch family took longer in all three instrumented comparisons. A power change makes the initial screening unsuitable for estimating an AC effect. The four-group layout was rejected for this Inkling decode path despite exact output parity.",
+      "validation": "Confirm the one-row affine8 projection shapes, datatype and packed-weight layout. Check physical GPU projection bits, bridge tokens and lookup counters. Profile hardware occupancy and memory activity before revisiting this geometry. Measure resident decode in both orders across multiple prompts with the power source logged throughout."
+    },
+    {
+      "id": "METALLAB-INK2M-AFFINE8-QRG-PACK-20261128",
+      "title": "Pack Q, R and gate in one affine 8-bit Inkling projection",
+      "outcome": "inconclusive",
+      "mechanisms": ["quantized_matmul"],
+      "target": {"path": "native/src/inkling2.rs", "symbol": "forward", "owner": "Attention"},
+      "intervention": "Concatenate the existing group-64 affine 8-bit Q, R and gate weights, scales and biases along the output axis at load. A single 2304-to-6528 FP16 input-row projection produces slices of widths 3072, 384 and 3072. Keep separate multi-row dispatches using views of the same packed weight buffers. Compute the gate with Q and R and consume it after attention.",
+      "scope": {
+        "adapter": "mlxl3", "architecture": "inkling2_loop", "chip": "Apple M5",
+        "model": "Inkling 2 Mini EXL3 3.33 bpw", "memory_gib": 24,
+        "model_fingerprint": "8d70ffb7c229371420e75106ee0cff6cb811589ecfc3e3a1e70400da7100b968",
+        "model_revision": "d1248f8abc322dbaf82cd571f6e7eaca9f7d6dee",
+        "mtp_depth": 0, "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "decode_tps", "prompt_tokens": [41, 45], "max_tokens": 64,
+        "temperature": 0, "context_length": 1048576, "reuse_prompt_cache": false,
+        "lookup": true, "dflash2": false, "dspark": false, "memory_saver": false,
+        "prompts": {
+          "primary": "Explain how a program cache can make repeated reads faster. Give one concrete example and explain three tradeoffs in short paragraphs.",
+          "holdout": "Write a Python function that returns the first repeated integer in a list. Include the function, two tests, and a short explanation of its time complexity."
+        },
+        "activation": "Packing qualified for all 24 physical layers on the M5. A single FP16 row uses the packed dispatch. Multi-row verification, K, V and sink use their original projection schedules."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "040db1af013f3900e8cb7721db3a2bd4cf32954a",
+        "runtime": "Both MLXL3 2.0.39 release builds use byte-identical MLX libraries and the saved Desktop lookup profile. The control executable and workload are the same as the prior Inkling affine dispatch trial.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "6232d0c6cdb72553e539ffad8025dc071ae38a5cfef526128585c0f970f08318"
+        },
+        "quality": "An independent physical GPU test loaded the original Q, R and gate weights and matched results bit for bit for widths one through eight on representative sliding and global layers. All 48 paired bridge comparisons matched ordered token hashes, text, stop reason and lookup counters. Every request generated 64 tokens with 63 in the timed decode window.",
+        "lookup_evidence": {
+          "primary": {"token_hash": "9dc48cc563fa5581", "blocks": 5, "proposed": 20, "accepted": 18},
+          "holdout": {"token_hash": "b04c73cdb0168996", "blocks": 3, "proposed": 9, "accepted": 7},
+          "gpu_profile": {"token_hash": "67a47cd560418c3c", "blocks": 5, "proposed": 16, "accepted": 16}
+        },
+        "historical_context": "MLXL3 journal P9-C3 tested packing Q, R, gate and sink. It reported bitwise equality through nine rows and an earlier autoregressive throughput difference within noise.",
+        "profiling": {
+          "method": "Compare the full fast affine family by GPU timestamps for single-dispatch Metal command buffers on a matched 32-token generation. These envelopes include command overhead. The split-buffer mode changes scheduling. End-to-end throughput uses separate uninstrumented runs.",
+          "pipeline": "affine_qmv_fast_float16_t_gs_64_b_8_batch_0",
+          "dispatches": {"control": 2352, "candidate": 1680},
+          "cumulative_envelope_ms": {"control": 93.652, "candidate": 89.434},
+          "power": "monitored battery"
+        },
+        "resident_protocol": "Each arm loaded one model and ran one warmup and two timed requests per prompt. Pair order was AB, BA, BA, AB, AB, BA, BA, AB. The primary effect is the median of the paired relative changes. The central rank interval for eight pairs uses the second and seventh ordered changes and has 92.97% nominal coverage under independent pairs.",
+        "trials": [
+          {
+            "process": "resident", "power": "monitored battery", "pairs": 8, "prompt_tokens": 41,
+            "control_tps": 28.44, "candidate_tps": 28.50,
+            "paired_changes_pct": [-3.37, 1.98, -0.78, 1.16, -3.23, 0.12, -2.21, -1.55],
+            "median_paired_change_pct": -1.17, "median_rank_interval_pct": [-3.23, 1.16],
+            "median_by_order_pct": {"AB": -2.39, "BA": -0.33},
+            "median_ttft_ms": {"control": 718.58, "candidate": 715.22}
+          },
+          {
+            "process": "resident", "power": "monitored battery", "pairs": 8, "prompt_tokens": 45,
+            "control_tps": 25.66, "candidate_tps": 25.20,
+            "paired_changes_pct": [-3.65, -1.97, 0.41, -0.87, -2.82, 2.95, -2.77, -1.34],
+            "median_paired_change_pct": -1.66, "median_rank_interval_pct": [-2.82, 0.41],
+            "median_by_order_pct": {"AB": -2.08, "BA": -0.78},
+            "median_ttft_ms": {"control": 763.77, "candidate": 795.79}
+          }
+        ],
+        "controlled_power": {"source": "Battery Power", "battery_pct_range": [71, 76], "observations": 389, "max_observation_gap_seconds": 1.040},
+        "allocator_peak_bytes": {"control": 13903836020, "candidate": 13903065972},
+        "artifact_sha256": {
+          "candidate.patch": "427349cd81cd4f27d8bd347a5d8989d22534c7d1ca9f38b782922011a385166a",
+          "protocol.md": "9c1919fca242dfac3419fb0bf3ef80a3752408474f7eee10e774cd2735169ad3",
+          "gpu-quality.log": "2315e949ef9cb5ea66f9d61440743794d1899ee84171a8434b1113fb6f6065fe",
+          "profile-control.summary.json": "92d0bdfb46118ffc7e5c7ed70922c014d4bd3741569a5783a2888a2ee85c224c",
+          "profile-candidate.summary.json": "8688c30375f8af0f4f40023e83f83996a5ad2810046872f3ee376666c95b507c",
+          "profile-control.power.jsonl": "1c8b322a8d58c185c0365fd11577b8eee8a2c781952f4cd620478c40da008e48",
+          "profile-candidate.power.jsonl": "ed7ac15906f477f74fcb19e40166df3854436bdb8945a40377938819c3c7570f",
+          "resident.jsonl": "76487bfcecd7cda93f9b4ac8fc6688c9313b6ee6e34041e1e8b3c5958e7a03fb",
+          "resident.power.jsonl": "6e0af51a18cf276f7d096263c3f267ec9fe7f1cd27f85a8f72dfe51e58d63d25",
+          "summary.json": "9d36f88595306debbc5851a95d8b3d87c20495c3b4fc486930f2da9a9d2e2087"
+        }
+      },
+      "summary": "Packing removed 672 of 2352 fast affine dispatches in the instrumented request and reduced the family's cumulative GPU envelope by 4.50%. Across eight resident pairs on monitored battery, median paired decode throughput changed by −1.17% on the reference prompt and −1.66% on the holdout. Both rank intervals include zero. The tested variant delivered exact output parity and no confirmed generation speedup.",
+      "validation": "Check that the single-row packed projection and separate multi-row fallback both preserve checkpoint projection bits and bridge quality. Measure component timing and gate scheduling before changing the packed layout. Reproduce with a steady power source and interleaved resident pairs before claiming a throughput improvement."
+    },
+    {
+      "id": "METALLAB-FLASH-QSA-GPU-20261128",
+      "title": "Keep Flash Next QSA selected positions on the GPU",
+      "outcome": "validated",
+      "mechanisms": [
+        "attention",
+        "synchronization"
+      ],
+      "target": {
+        "path": "native/src/qwen4.rs",
+        "symbol": "forward",
+        "owner": "Qsa"
+      },
+      "intervention": "Retain MLX score computation, stable argsort and the cutoff for 512 winning blocks. Order the winning IDs chronologically on GPU and expand each block into four positions with the remaining zero to three causal positions in a Metal kernel. Keep the two KV gathers and the attention operation unchanged. The option preserves the dense path through 2051 tokens.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "qwen4_exp",
+        "chip": "Apple M5",
+        "memory_gib": 24,
+        "model": "Qwen3.8 Flash Next EXL3 2.05 bpw",
+        "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+        "mlx_version": "0.32.2",
+        "mtp_depth": 0
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          4096
+        ],
+        "max_tokens": 24,
+        "temperature": 0,
+        "context_length": 262144,
+        "reuse_prompt_cache": false,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "activation": "The real prefix contained exactly 4096 tokens. Every measured step at context lengths 4097 through 4120 ran sparse selection in all 12 QSA layers. Each arm restored the identical prefix state; the benchmark excluded prefill, state restoration and checkpoint loading."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "4b81452a7d72e457861f3c43b1979039e1f7710b",
+        "replay_harness_commit": "c97a2c42e82733b2db40a33378db4dfa8dd0c1b4",
+        "runtime": "Release MLXL3 2.0.39 with mlx,chat and identical bundled MLX libraries. Both resident arms ran in the same release-profile native test executable using the installed baseline selector for A. MTP, DFlash2 and DSpark were disabled. A fixed 5 GiB SSD expert budget provided 89 slots per layer, with GPU-hot expert execution and a common grouped prefill plus serial suffix.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "ab568ed4da73efb43e7b9dac37026fb0a59f32d1c358884a865a4ca6213d545d",
+          "replay_test_binary": "0ceafd739d0da93f14c4137ae545df578d26df2b74c6ae84e7502d4266e3d8f4"
+        },
+        "quality": "The physical MLX GPU test covered nine synthetic cases and 18,441 identical selection positions, with identical K/V and attention bytes and zero GPU-arm host index readbacks. Kani passed 147 obligations and six cover properties for launch geometry. The real 4096-token-prefix audit compared 196,752 positions at all 12 QSA layers over eight steps and matched full finite logits byte for byte. All 16 timed and two warmup arms returned the exact same ordered greedy token IDs. The release bridge smoke comparison also matched 12 output tokens below the sparse threshold.",
+        "historical_context": "The archived November 27 experiment found roughly 21% lower isolated QSA layer time at 4096 tokens. Its complete bridge test used DFlash2 and a 2050-token prompt and gave conflicting generation effects. The present test measures draft-free whole-model decode from an already sparse context.",
+        "prefilled_prefix": {
+          "tokens": 4096,
+          "token_hash": "8a9c5da83b5b4e8d",
+          "seconds": 341.02,
+          "decode_hash": "e9c529e748bc43fd"
+        },
+        "earlier_attempt": "The raw-prompt run matched all 196,752 indices and finite logits at the same prefix length. The stop token arrived before the warmup budget and the run recorded no timing pairs. The paired retest used the checkpoint chat template.",
+        "stop_suppression": {
+          "seed": false,
+          "per_timed_arm": 0
+        },
+        "resident_protocol": "The whole-model timed window includes each FlashNext forward and greedy token selection. Each arm ran 24 consecutive steps after restoring the same GDN, QSA and PLE prefix state. One warmup per path covered the full measurement extent. The SSD expert banks and OS file cache stayed warm across all passes. The central rank interval uses the second and seventh of eight paired changes and has 92.97% nominal coverage under independent pairs.",
+        "trials": [
+          {
+            "process": "native resident prefix replay",
+            "power": "Battery Power",
+            "pairs": 8,
+            "prompt_tokens": 4096,
+            "control_tps": 9.119,
+            "candidate_tps": 9.462,
+            "orders": [
+              "AB",
+              "BA",
+              "BA",
+              "AB",
+              "AB",
+              "BA",
+              "BA",
+              "AB"
+            ],
+            "paired_changes_pct": [
+              4.589,
+              0.542,
+              6.073,
+              4.007,
+              3.504,
+              2.708,
+              2.548,
+              10.273
+            ],
+            "median_paired_change_pct": 3.756,
+            "median_rank_interval_pct": [
+              2.548,
+              6.073
+            ],
+            "median_by_order_pct": {
+              "AB": 4.298,
+              "BA": 2.628
+            },
+            "median_expert_read_bytes": {
+              "A": 1148171040.0,
+              "B": 1147547034.0
+            }
+          }
+        ],
+        "controlled_power": {
+          "observations": 43,
+          "sources": {
+            "Battery Power": 43
+          },
+          "max_gap_seconds": 1.025089979171753,
+          "battery_pct": [
+            59
+          ]
+        },
+        "artifact_sha256": {
+          "candidate.patch": "f6f7ca335d56a380e7c4f3c21011bcada386b74744578fcd56ae0eba5fd29716",
+          "templated-replay.patch": "3d89dc375abc1af0d674b0a99479016327ed84c6825d2f05e759fb626170ac27",
+          "journal.md": "3b8e5d841828c18e5b3bf272c05c48057d4bfee1bd696c645613974d1d3ef307",
+          "index-quality.log": "f390d4a90793cedf89b637d9a2179b73844926e7edbbd974137684542869fd32",
+          "kani.log": "e067381a437c680e42495e378c1dd267514169254ebaf9a2a027cf7a07eb07ec",
+          "short-bridge-A.ndjson": "5e1029eea2abd2683023ab8292ac1b66bf245acbe48924a4d56a3b50f8c62fef",
+          "short-bridge-B.ndjson": "385f4822e2088ac6dbf275cb9f16df14bc9728887082ba00e7ec819406408bff",
+          "manifest.json": "987cd8514f02e066e3a3f13f85288a0803b0d3a9661eac9fb46af8cbd32fc0df",
+          "replay.log": "751a222ff3d0790c49dd541ecbdb5bc36d4bcaf2e43daa8f940cc9c6aea1d19e",
+          "replay.jsonl": "9730bd192abff08ea68aa95cee568596ffeb643f6910e76584cf1a379b906bf6",
+          "power.jsonl": "3e1bd3679c3f21e31cc777262574ad54f777a4aa1ff854aa96fcacd3a67b8483",
+          "summary.json": "fd2956c7a920dccf14a0ded2553712496a06665d6d41d0e88994326d4180373e",
+          "first-replay.log": "9c526489802a1b6c245b22d16cc06b68faab02fc64f814d527d394e8fa41ca29",
+          "first-replay.jsonl": "f300064e392b01d54876db7dd623644348cc5d1d751ae5e2235a4f3d45f9c5a3",
+          "first-power.jsonl": "75f005b84aa88dccad0ea0b453766c6215334421b81f8daf32b1c5941d95f0f9",
+          "first-manifest.json": "7689eaed22995e224eca19bac5ce3f1431c3c536ec7db34d034a0214d4b38802"
+        }
+      },
+      "summary": "At a real 4096-token prefix, the resident decode medians were 9.119 tok/s for the host baseline and 9.462 tok/s for GPU positions. Eight pairs under battery power gave a median paired change of +3.76% and a 92.97% nominal rank interval of [+2.55%, +6.07%]. The improvement reproduced in both orders on this warm resident workload.",
+      "validation": "Recheck full position vectors and logits around 2052, all causal tails and the target prefix length. Compare several prompts with matching expert I/O and stable power before applying the result to other context lengths or request shapes. A bridge replay above the sparse threshold would add coverage of the installed app path."
+    },
+    {
+      "id": "METALLAB-FLASH-QSA-GPU-16K-20261128",
+      "title": "Keep Flash Next QSA selected positions on the GPU at 16K",
+      "outcome": "validated",
+      "mechanisms": [
+        "attention",
+        "synchronization"
+      ],
+      "target": {
+        "path": "native/src/qwen4.rs",
+        "symbol": "forward",
+        "owner": "Qsa"
+      },
+      "intervention": "Retain MLX score computation, stable argsort and the cutoff for 512 winning blocks. Order the winning IDs chronologically on GPU and expand each block into four positions with the remaining zero to three causal positions in a Metal kernel. Keep the two KV gathers and the attention operation unchanged. The option preserves the dense path through 2051 tokens.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "qwen4_exp",
+        "chip": "Apple M5",
+        "memory_gib": 24,
+        "model": "Qwen3.8 Flash Next EXL3 2.05 bpw",
+        "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+        "mlx_version": "0.32.2",
+        "mtp_depth": 0
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          16384
+        ],
+        "max_tokens": 24,
+        "temperature": 0,
+        "context_length": 262144,
+        "reuse_prompt_cache": false,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "activation": "A 16384-token chat-templated prefix contains a longer version of the same archived document. Each measured step at context lengths 16385 through 16408 ran sparse selection in all 12 QSA layers. Each arm restored the same prefix state. Timing excludes model startup, prefill and state restoration."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "4b81452a7d72e457861f3c43b1979039e1f7710b",
+        "replay_harness_commit": "569771f4382fb35a6a543c1531493eeff3327ad4",
+        "runtime": "The same production selector binaries and matching MLX 0.32.2 libraries as the 4K test. The release-profile native replay switches the stock MLXL3 2.0.39 path and GPU positions in the same resident model. Greedy generation uses no draft. Both arms share the same 5 GiB SSD expert budget, GPU-hot path and grouped prefill with a serial suffix.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "ab568ed4da73efb43e7b9dac37026fb0a59f32d1c358884a865a4ca6213d545d",
+          "replay_test_binary": "6ec4f0e6ef7550a250d76fbd1042fda5cb58efee47099fc7b756be6b1100bb26"
+        },
+        "quality": "The real 16384-token prefix audit checked 196,752 selected indices across all 12 QSA layers over eight steps and matched all finite logits byte for byte. All 16 timed arms and both warmups produced the same 24 ordered greedy IDs. The separate geometry proof and synthetic ties and tail tests remain recorded on the unchanged selector in the 4K entry.",
+        "prefilled_prefix": {
+          "tokens": 16384,
+          "token_hash": "d3b2eb640c921d37",
+          "seconds": 1663.77,
+          "decode_hash": "dddb028c9396925d"
+        },
+        "stop_suppression": {
+          "seed": false,
+          "per_timed_arm": 0
+        },
+        "resident_protocol": "24 full forward and greedy steps per arm. The GDN, QSA and PLE state returns to the shared prefix before each arm. Expert and file caches stay warm. Each variant ran one warmup, and timing order was AB, BA, BA, AB, AB, BA, BA, AB. The rank interval uses the second and seventh of eight paired changes and states nominal coverage under independent pairs.",
+        "reference_4k": {
+          "trial_id": "METALLAB-FLASH-QSA-GPU-20261128",
+          "power": "Battery Power",
+          "median_paired_change_pct": 3.756,
+          "point_estimate_in_16k_rank_interval": false
+        },
+        "trials": [
+          {
+            "process": "native resident prefix replay",
+            "power": "AC Power",
+            "pairs": 8,
+            "prompt_tokens": 16384,
+            "control_tps": 7.341,
+            "candidate_tps": 8.315,
+            "orders": [
+              "AB",
+              "BA",
+              "BA",
+              "AB",
+              "AB",
+              "BA",
+              "BA",
+              "AB"
+            ],
+            "paired_changes_pct": [
+              9.212,
+              22.623,
+              21.776,
+              1.253,
+              8.253,
+              30.799,
+              39.214,
+              15.223
+            ],
+            "median_paired_change_pct": 18.5,
+            "median_rank_interval_pct": [
+              8.253,
+              30.799
+            ],
+            "median_by_order_pct": {
+              "AB": 8.733,
+              "BA": 26.711
+            },
+            "median_expert_read_bytes": {
+              "A": 1470782142.0,
+              "B": 1462670064.0
+            }
+          }
+        ],
+        "excluded_mixed_or_unknown_power_pairs": 0,
+        "controlled_power": {
+          "observations": 51,
+          "sources": {
+            "AC Power": 51
+          },
+          "max_gap_seconds": 1.024320125579834,
+          "battery_pct": [
+            43,
+            44
+          ]
+        },
+        "artifact_sha256": {
+          "replay-16k.patch": "b210d854ae38b1c240535e917a7b2000cc7f789fe84a03e299a1999db8677b52",
+          "journal.md": "08b82b925ec76d73e4a6a56298acc547dbbec37e67323085eb5482202490ae8a",
+          "manifest.json": "94018d5c37141bdfa781c96206b3e1edf4d9d8db8bd46ea353c852e0fde76cd1",
+          "replay.log": "e1d5efe8b8215e17e51edd1680ffe0dcfbb341a6ce176bfa1607ad62861b983b",
+          "replay.jsonl": "132ae8e9a8f46aa9f83cbc3b8e79feddbee215359322b3a448269e8836be8a42",
+          "power.jsonl": "a6e90a85b23df519194bcae3177999824fed2fffa3098ab2070f1c65cd0899cd",
+          "summary.json": "3523811c54f21a7bdda30dbc39d9ff8f010052b7479ce4d603f0046461e8801a",
+          "run_qsa.py": "e56500316cae4af0350450a6584ec56f634c31fe9d75135e6968afd75c038d95",
+          "summarize_qsa.py": "effa648bb8f297073d73567516c950a171e3d0343915548631fd681e1e76da25",
+          "watch-power.py": "69480f8185171a86fe5d665672dd3ede56dcbb9370cc7f1b061ae4ec44d3eb96"
+        }
+      },
+      "summary": "From a real 16384-token prefix, resident decode medians were 7.341 tok/s for the stock selector and 8.315 tok/s for GPU positions. The median paired change over 8 pairs on AC power was +18.50%. The nominal 92.97% rank interval was [+8.25%, +30.80%]. The paired gain repeated at this prefix length. The 4K point estimate of +3.76% lies outside the 16K nominal interval. The 4K and 16K campaigns used different power sources. The median effects were +8.73% for AB and +26.71% for BA.",
+      "validation": "Compare additional long prompts and an actual long bridge request on the same runtime. Check exact token and position vectors, cutoff ties and causal tails, SSD traffic and stable power. Recheck at any new context range before generalizing the measured speedup."
+    },
+    {
+      "id": "METALLAB-FLASH-QSA-GPU-4K-AC-20261128",
+      "title": "Keep Flash Next QSA selected positions on the GPU at 4K on AC power",
+      "outcome": "validated",
+      "mechanisms": [
+        "attention",
+        "synchronization"
+      ],
+      "target": {
+        "path": "native/src/qwen4.rs",
+        "symbol": "forward",
+        "owner": "Qsa"
+      },
+      "intervention": "Retain MLX score computation, stable argsort and the cutoff for 512 winning blocks. Order the winning IDs chronologically on GPU and expand each block into four positions with the remaining zero to three causal positions in a Metal kernel. Keep the two KV gathers and the attention operation unchanged. The option preserves the dense path through 2051 tokens.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "qwen4_exp",
+        "chip": "Apple M5",
+        "memory_gib": 24,
+        "model": "Qwen3.8 Flash Next EXL3 2.05 bpw",
+        "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+        "mlx_version": "0.32.2",
+        "mtp_depth": 0
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          4096
+        ],
+        "max_tokens": 24,
+        "temperature": 0,
+        "context_length": 262144,
+        "reuse_prompt_cache": false,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "activation": "The exact 4096-token chat-templated prefix from the battery run was restored before each arm. Timed positions 4097 through 4120 activate sparse selection at all 12 QSA layers. Timing covers full native decode after prefill and state restoration on monitored AC power."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "4b81452a7d72e457861f3c43b1979039e1f7710b",
+        "replay_harness_commit": "c97a2c42e82733b2db40a33378db4dfa8dd0c1b4",
+        "runtime": "Identical production A/B binaries and MLX libraries across the 4K battery, 4K AC and 16K AC tests. The 4K release-profile replay executable was rebuilt from the same source commit and copied out of the shared build directory. Native greedy generation used no draft, a fixed 5 GiB expert cache, GPU-hot execution and grouped prefill with a serial suffix.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "ab568ed4da73efb43e7b9dac37026fb0a59f32d1c358884a865a4ca6213d545d",
+          "replay_test_binary": "0ceafd739d0da93f14c4137ae545df578d26df2b74c6ae84e7502d4266e3d8f4"
+        },
+        "quality": "The full model on the physical M5 matched 196,752 QSA index positions and all finite logits byte for byte across eight steps and 12 layers. The 16 timed arms and two warmups each produced the same 24 ordered token IDs as the 4K battery run without suppressing stop tokens. Both arms used the identical prompt hash from the battery run.",
+        "prefilled_prefix": {
+          "tokens": 4096,
+          "token_hash": "8a9c5da83b5b4e8d",
+          "seconds": 384.715,
+          "decode_hash": "e9c529e748bc43fd"
+        },
+        "resident_protocol": "One warmup per arm and 24 timed full forward and greedy steps per arm. Eight pairs use AB, BA, BA, AB, AB, BA, BA, AB. QSA, GDN and PLE state returns to the shared prefix; SSD expert and OS file caches stay warm. The interval uses the second and seventh paired changes with 92.97% nominal coverage under independent pairs.",
+        "references": {
+          "4k_battery": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-20261128",
+            "median_paired_change_pct": 3.756,
+            "point_estimate_inside_current_rank_interval": false
+          },
+          "16k_ac": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-16K-20261128",
+            "median_paired_change_pct": 18.5,
+            "point_estimate_inside_current_rank_interval": true,
+            "nominal_rank_intervals_overlap": true
+          }
+        },
+        "trials": [
+          {
+            "process": "native resident prefix replay",
+            "power": "AC Power",
+            "pairs": 8,
+            "prompt_tokens": 4096,
+            "control_tps": 6.754,
+            "candidate_tps": 9.183,
+            "orders": [
+              "AB",
+              "BA",
+              "BA",
+              "AB",
+              "AB",
+              "BA",
+              "BA",
+              "AB"
+            ],
+            "paired_changes_pct": [
+              6.611,
+              33.481,
+              77.308,
+              -9.876,
+              30.088,
+              49.4,
+              49.991,
+              85.048
+            ],
+            "median_paired_change_pct": 41.441,
+            "median_rank_interval_pct": [
+              6.611,
+              77.308
+            ],
+            "median_by_order_pct": {
+              "AB": 18.349,
+              "BA": 49.696
+            },
+            "median_expert_read_bytes": {
+              "A": 1148171040.0,
+              "B": 1147547034.0
+            }
+          }
+        ],
+        "controlled_power": {
+          "observations": 49,
+          "sources": {
+            "AC Power": 49
+          },
+          "max_gap_seconds": 1.0230131149291992,
+          "battery_pct": [
+            65,
+            66
+          ]
+        },
+        "artifact_sha256": {
+          "journal.md": "3c0b57dc5ed37588661ddd31f0f13bbdd0393dfa6b8faa837694dddadc964d06",
+          "manifest.json": "7b20b9ad0e1fd0f1325c574fb91e2d50bfbc4fd30114ce60f21eee63429f3b71",
+          "replay.log": "b47bdef11adf551921494b30a419fc12da175440a04f3c50e263c3f49d2c3d80",
+          "replay.jsonl": "e1814cbfbcaa84f22663c26f8c08e738903e541156d22570f1ceb59b45d94df1",
+          "power.jsonl": "8064a22b087eb555417459d5e99d2d4c5acb062f1bbb82dca26bd309f9185bb3",
+          "summary.json": "047a38dd5c539dd76daaccd40621e102b40c12179c1144828e006d9116177b48",
+          "run_qsa.py": "6975a7d9632d6cd3905011f08ae4180d7fbf251d12113ceb43ba462027bedf49",
+          "summarize_qsa.py": "89ce198bf580fdc2071f314e591f950f8ac2a2a10ad508d33106cd1219ea88dc",
+          "watch-power.py": "69480f8185171a86fe5d665672dd3ede56dcbb9370cc7f1b061ae4ec44d3eb96",
+          "tests-build.log": "5d9ccb59bc50feff81061ec128a9269862a3466b1de4fd2cdd8b9d155e772b3d"
+        }
+      },
+      "summary": "At an identical 4096-token prefix on AC power, resident decode medians were 6.754 tok/s for the stock selector and 9.183 tok/s for GPU positions. The median paired change was +41.44% across eight pairs, with 7 favoring GPU positions and a nominal interval of [+6.61%, +77.31%]. The order medians were +18.35% for AB and +49.70% for BA. The earlier 4K battery result was +3.76%. The 16K AC result was +18.50% on a different prefix and continuation. Both AC campaigns remove power source as a between-test difference. The overlapping intervals and order effects limit comparison of the gain magnitudes.",
+      "validation": "Replicate on additional prompts if attributing effect size to context length. Match runtime, SSD policy and power. Check exact sparse position vectors and ordered token IDs and inspect pair-order and I/O effects."
+    },
+    {
+      "id": "METALLAB-FLASH-QSA-GPU-32K-AC-20261128",
+      "title": "Keep Flash Next QSA selected positions on the GPU at 32K on AC power",
+      "outcome": "validated",
+      "mechanisms": [
+        "attention",
+        "synchronization"
+      ],
+      "target": {
+        "path": "native/src/qwen4.rs",
+        "symbol": "forward",
+        "owner": "Qsa"
+      },
+      "intervention": "Retain MLX score computation, stable argsort and the cutoff for 512 winning blocks. Order the winning IDs chronologically on GPU and expand each block into four positions with the remaining zero to three causal positions in a Metal kernel. Keep the two KV gathers and the attention operation unchanged. The option preserves the dense path through 2051 tokens.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "qwen4_exp",
+        "chip": "Apple M5",
+        "memory_gib": 24,
+        "model": "Qwen3.8 Flash Next EXL3 2.05 bpw",
+        "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+        "mlx_version": "0.32.2",
+        "mtp_depth": 0
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          32768
+        ],
+        "max_tokens": 24,
+        "temperature": 0,
+        "context_length": 262144,
+        "reuse_prompt_cache": false,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "activation": "A real 32768-token chat-templated prefix extends the same repeated document as the earlier trials. Every measured step at context lengths 32769 through 32792 engages sparse selection in all 12 QSA layers. Each arm restores the same prefix state. Timing excludes model startup, prefill and restoration."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "4b81452a7d72e457861f3c43b1979039e1f7710b",
+        "replay_harness_commit": "9d7b67c090ec73714847b872629d9e2b1c284654",
+        "runtime": "The two production binaries and MLX 0.32.2 companions match the 4K and 16K AC trials. The release-profile native harness changes the prefix length and runs both selection paths within one resident draft-free model. The 5 GiB expert cache, GPU-hot route and grouped prefill with serial suffix remain identical to those trials.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "ab568ed4da73efb43e7b9dac37026fb0a59f32d1c358884a865a4ca6213d545d",
+          "replay_test_binary": "80b4ab29226160a19318d9f040848732dd85338ded7a19f6f2ad06a70399d3bb"
+        },
+        "quality": "The physical model matched 196,752 sparse positions across all 12 QSA layers and eight audited steps. The full logits were finite and byte-identical. All 16 timed arms and both warmups matched the same 24 ordered output tokens. The seed required zero stop-token suppression. There were 0 suppressions in each timed arm.",
+        "prefilled_prefix": {
+          "tokens": 32768,
+          "token_hash": "7aec87b8b41ea51c",
+          "seconds": 3934.981,
+          "decode_hash": "dddb028c9396925d"
+        },
+        "stop_suppression": {
+          "seed": false,
+          "per_timed_arm": 0
+        },
+        "resident_protocol": "24 full forward and greedy steps per arm. The GDN, QSA and PLE state returns to the shared prefix before each arm. Expert and file caches stay warm. Each variant ran one warmup, and timing order was AB, BA, BA, AB, AB, BA, BA, AB. The rank interval uses the second and seventh of eight paired changes and states nominal coverage under independent pairs.",
+        "power_resume": "macOS switched to battery during prefill. After the 32K parity audit, the resident process paused at the start of the first warmup. The warmup finished after AC returned. Both warmups were excluded from timing and every paired measurement ran on AC.",
+        "warmup_seconds": {
+          "A": 546.886209166,
+          "B": 3.084495042
+        },
+        "references": {
+          "4k": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-4K-AC-20261128",
+            "power": "AC Power",
+            "median_paired_change_pct": 41.441,
+            "control_tps": 6.754,
+            "candidate_tps": 9.183,
+            "same_ordered_continuation": false,
+            "nominal_rank_interval_pct": [
+              6.611,
+              77.308
+            ],
+            "nominal_rank_intervals_overlap": true
+          },
+          "16k": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-16K-20261128",
+            "power": "AC Power",
+            "median_paired_change_pct": 18.5,
+            "control_tps": 7.341,
+            "candidate_tps": 8.315,
+            "same_ordered_continuation": true,
+            "nominal_rank_interval_pct": [
+              8.253,
+              30.799
+            ],
+            "nominal_rank_intervals_overlap": true
+          }
+        },
+        "trials": [
+          {
+            "process": "native resident prefix replay",
+            "power": "AC Power",
+            "pairs": 8,
+            "prompt_tokens": 32768,
+            "control_tps": 8.21,
+            "candidate_tps": 9.528,
+            "orders": [
+              "AB",
+              "BA",
+              "BA",
+              "AB",
+              "AB",
+              "BA",
+              "BA",
+              "AB"
+            ],
+            "paired_changes_pct": [
+              12.722,
+              18.291,
+              39.891,
+              0.245,
+              15.877,
+              4.103,
+              -2.801,
+              17.582
+            ],
+            "median_paired_change_pct": 14.299,
+            "median_rank_interval_pct": [
+              0.245,
+              18.291
+            ],
+            "median_by_order_pct": {
+              "AB": 14.299,
+              "BA": 11.197
+            },
+            "median_expert_read_bytes": {
+              "A": 1452685968.0,
+              "B": 1447693920.0
+            }
+          }
+        ],
+        "controlled_power": {
+          "observations": 46,
+          "sources": {
+            "AC Power": 46
+          },
+          "max_gap_seconds": 1.0215120315551758,
+          "battery_pct": [
+            58
+          ]
+        },
+        "prefill_power": {
+          "observations": 3871,
+          "sources": {
+            "AC Power": 1027,
+            "Battery Power": 2844
+          },
+          "max_gap_seconds": 1.0625889301300049
+        },
+        "artifact_sha256": {
+          "replay-32k.patch": "07115d2882d0aafeba907f0a9cdf9615753416a7013a91790ac2bdd8601da264",
+          "journal.md": "456ac478cb7a0617057087b35537ef778df8ffd59ee26c5d90770617e0d9ee0c",
+          "manifest.json": "da90961222e0230084e319ac8cf7c48a1f28412574e3778de95fbc2f8b022cb9",
+          "replay.log": "521474351ee29e90a47d314daeaeb3124f9827f7ab7f0162ba6ca561f16cca47",
+          "replay.jsonl": "746d0f62b15d50dce3426c996c6f5610db7a7e789791099f9e72a13e8df07b3d",
+          "power.jsonl": "5ae399cbc69f97ba7933e6d2966127d6a22e6a437b463609ab649519bccf9e40",
+          "summary.json": "9b8610c5c8e03d009260edd75eba143ba60bf1df05af684b403e3eb2e2edd9d4",
+          "run_qsa.py": "f7cdbddd242927cc9580bd62e33597ea85f6b04d4b65dfac1443750a36d4b074",
+          "summarize_qsa.py": "6a5613452be85ceace1821b61aa57dd13c914928979343ad737791c8271ce126",
+          "watch-power.py": "69480f8185171a86fe5d665672dd3ede56dcbb9370cc7f1b061ae4ec44d3eb96",
+          "tests-build.log": "e74a9d1e7f8a4270c55f2710798f32777671e1a61bc3bedcdd285415916ce44d",
+          "hold-for-ac.py": "0b72c931d4b8531a411c46a48afb25114c43443fc55462e138841afa4276d05b"
+        }
+      },
+      "summary": "At a real 32768-token prefix on AC, median resident decode was 8.210 tok/s for the host path and 9.528 tok/s for GPU positions. The median paired change was +14.30% across eight pairs, with 7 favoring GPU positions and a nominal 92.97% rank interval of [+0.24%, +18.29%]. Median effects by order were +14.30% for AB and +11.20% for BA. Prior AC point estimates were +41.44% at 4K and +18.50% at 16K. The nominal intervals overlap. The 16K and 32K continuations match, while the 4K continuation differs. Pair order, shared caches and the single prompt family limit attribution to context length alone.",
+      "validation": "Repeat across several long prompts with matched cache policy and stable AC, and add a separate long bridge run if deploying. Verify exact ordered index vectors and output parity. Treat the three measured context depths as distinct resident workloads."
+    },
+    {
+      "id": "METALLAB-FLASH-QSA-GPU-64K-AC-20261128",
+      "title": "Keep Flash Next QSA selected positions on the GPU at 64K on AC power",
+      "outcome": "validated",
+      "mechanisms": [
+        "attention",
+        "synchronization"
+      ],
+      "target": {
+        "path": "native/src/qwen4.rs",
+        "symbol": "forward",
+        "owner": "Qsa"
+      },
+      "intervention": "Retain MLX score computation, stable argsort and the cutoff for 512 winning blocks. Order the winning IDs chronologically on GPU and expand each block into four positions with the remaining zero to three causal positions in a Metal kernel. Keep the two KV gathers and the attention operation unchanged. The option preserves the dense path through 2051 tokens.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "qwen4_exp",
+        "chip": "Apple M5",
+        "memory_gib": 24,
+        "model": "Qwen3.8 Flash Next EXL3 2.05 bpw",
+        "model_fingerprint": "6dc31386d527a926992b42842fc355cb3efd2b5558d44bc0739c9ef1d5640daf",
+        "mlx_version": "0.32.2",
+        "mtp_depth": 0
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          65536
+        ],
+        "max_tokens": 24,
+        "temperature": 0,
+        "context_length": 262144,
+        "reuse_prompt_cache": false,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "activation": "A real 65536-token chat-templated prefix extends the same repeated document as the earlier trials. Every measured step at context lengths 65537 through 65560 engages sparse selection in all 12 QSA layers. Each arm restores the same prefix state. Timing excludes model startup, prefill and restoration."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "4b81452a7d72e457861f3c43b1979039e1f7710b",
+        "replay_harness_commit": "b85ef8dbbbf3f8a266b03f25ca07e67f9369b9d6",
+        "runtime": "The two production binaries and MLX 0.32.2 companions match the 4K, 16K and 32K AC trials. The release-profile native harness changes the prefix length and runs both selection paths within one resident draft-free model. The 5 GiB expert cache, GPU-hot route and grouped prefill with serial suffix remain identical to those trials.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "ab568ed4da73efb43e7b9dac37026fb0a59f32d1c358884a865a4ca6213d545d",
+          "replay_test_binary": "e82144a64b405200c1fa09529aa71c92929a106dca531c87dd672f7d700a5227"
+        },
+        "quality": "The physical model matched 196,752 sparse positions across all 12 QSA layers and eight audited steps. The full logits were finite and byte-identical. All 16 timed arms and both warmups matched the same 24 ordered output tokens. The seed required zero stop-token suppression. There were 0 suppressions in each timed arm.",
+        "prefilled_prefix": {
+          "tokens": 65536,
+          "token_hash": "aec4f0a341832b31",
+          "seconds": 8555.424,
+          "decode_hash": "dddb028c9396925d"
+        },
+        "stop_suppression": {
+          "seed": false,
+          "per_timed_arm": 0
+        },
+        "resident_protocol": "24 full forward and greedy steps per arm. The GDN, QSA and PLE state returns to the shared prefix before each arm. Expert and file caches stay warm. Each variant ran one warmup, and timing order was AB, BA, BA, AB, AB, BA, BA, AB. The rank interval uses the second and seventh of eight paired changes and states nominal coverage under independent pairs.",
+        "warmup_seconds": {
+          "A": 4.796474333,
+          "B": 4.134348334
+        },
+        "references": {
+          "4k": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-4K-AC-20261128",
+            "power": "AC Power",
+            "median_paired_change_pct": 41.441,
+            "control_tps": 6.754,
+            "candidate_tps": 9.183,
+            "same_ordered_continuation": false,
+            "nominal_rank_interval_pct": [
+              6.611,
+              77.308
+            ],
+            "nominal_rank_intervals_overlap": false
+          },
+          "16k": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-16K-20261128",
+            "power": "AC Power",
+            "median_paired_change_pct": 18.5,
+            "control_tps": 7.341,
+            "candidate_tps": 8.315,
+            "same_ordered_continuation": true,
+            "nominal_rank_interval_pct": [
+              8.253,
+              30.799
+            ],
+            "nominal_rank_intervals_overlap": false
+          },
+          "32k": {
+            "trial_id": "METALLAB-FLASH-QSA-GPU-32K-AC-20261128",
+            "power": "AC Power",
+            "median_paired_change_pct": 14.299,
+            "control_tps": 8.21,
+            "candidate_tps": 9.528,
+            "same_ordered_continuation": true,
+            "nominal_rank_interval_pct": [
+              0.245,
+              18.291
+            ],
+            "nominal_rank_intervals_overlap": true
+          }
+        },
+        "trials": [
+          {
+            "process": "native resident prefix replay",
+            "power": "AC Power",
+            "pairs": 8,
+            "prompt_tokens": 65536,
+            "control_tps": 6.154,
+            "candidate_tps": 6.299,
+            "orders": [
+              "AB",
+              "BA",
+              "BA",
+              "AB",
+              "AB",
+              "BA",
+              "BA",
+              "AB"
+            ],
+            "paired_changes_pct": [
+              2.524,
+              3.044,
+              3.297,
+              2.224,
+              1.243,
+              1.342,
+              3.039,
+              3.098
+            ],
+            "median_paired_change_pct": 2.782,
+            "median_rank_interval_pct": [
+              1.342,
+              3.098
+            ],
+            "median_by_order_pct": {
+              "AB": 2.374,
+              "BA": 3.041
+            },
+            "median_expert_read_bytes": {
+              "A": 1371565188.0,
+              "B": 1369069164.0
+            }
+          }
+        ],
+        "controlled_power": {
+          "observations": 63,
+          "sources": {
+            "AC Power": 63
+          },
+          "max_gap_seconds": 1.0249450206756592,
+          "battery_pct": [
+            80
+          ]
+        },
+        "prefill_power": {
+          "observations": 8410,
+          "sources": {
+            "AC Power": 8159,
+            "Battery Power": 251
+          },
+          "max_gap_seconds": 1.3247768878936768
+        },
+        "memory_after_replay": {
+          "mlx_peak_bytes": 12337139220,
+          "process_lifetime_peak_bytes": 13745282872,
+          "process_ledger_swapins_logical_bytes": 3227648
+        },
+        "artifact_sha256": {
+          "replay-64k.patch": "5592941c081721ede38cf4ad1f430876e7298c87fcb74508e359dad016bdd8b1",
+          "journal.md": "59478857300958f072e85c918499bb066a0770c3dfd5fc84e219a6b903765812",
+          "manifest.json": "ed6d9d375d6df932ab19191d66175a372ee28c1d59ab5cdd8988731e64fbe852",
+          "replay.log": "3b965eccad0cabce30c4cdedc74f5a1dd150c027ca3d84ff50cf0e04f752a6c5",
+          "replay.jsonl": "3f9783bd5d7c443f859f489e61b28df23682373218e4f0f79e50d986cdaf08f3",
+          "power.jsonl": "4a1c5ed797db5c4b0f4925f0a110a26cad5927666e3dbbf4c925172680e9ffa7",
+          "summary.json": "3a5e9a54481aec9d3894a49c28ccbcd195d55ed9d392a409db86a096fcf987d0",
+          "run_qsa.py": "9a7506abfb024b372e892e1b9254f60f8861afa826702d9f29fccf8823624ea3",
+          "summarize_qsa.py": "fde0f4b6af769510ec54a004e7912506ee96b3e1b774d28f027d299803cb52a3",
+          "watch-power.py": "69480f8185171a86fe5d665672dd3ede56dcbb9370cc7f1b061ae4ec44d3eb96",
+          "tests-build.log": "879de11b4630b093bc73fe78efa6dc6a73d6fb4673e215e57cf4451d7eae49a8",
+          "hold-for-ac.py": "c71b72953d312bdee2c2c3b9fc5e9bab38146e1e6a64555b7b9c61b462093781",
+          "hold-for-ac.log": "d5e4fcd3a8fc5051aef95932c78ea5d71a5a15f769e8c8f364735cd273e871c5"
+        }
+      },
+      "summary": "At a real 65536-token prefix on AC, median resident decode was 6.154 tok/s for the host path and 6.299 tok/s for GPU positions. The median paired change was +2.78% across eight pairs, with 8 favoring GPU positions and a nominal 92.97% rank interval of [+1.34%, +3.10%]. Median effects by order were +2.37% for AB and +3.04% for BA. Prior AC point estimates were +41.44% at 4K, +18.50% at 16K, +14.30% at 32K. Per-depth interval overlap and continuation agreement are recorded in the comparisons. Pair order, shared caches and the single prompt family limit attribution to context length alone.",
+      "validation": "Repeat across several long prompts with matched cache policy and stable AC, and add a separate long bridge run if deploying. Verify exact ordered index vectors and output parity. Treat the four measured context depths as distinct resident workloads."
+    },
+    {
+      "id": "METALLAB-INK2M-AFFINE8-T1-R8-20261128",
+      "title": "Reuse one Inkling affine8 activation across eight outputs per SIMD group",
+      "outcome": "inconclusive",
+      "mechanisms": [
+        "quantized_matmul"
+      ],
+      "target": {
+        "path": "native/src/inkling2.rs",
+        "symbol": "forward_rows",
+        "owner": "Linear"
+      },
+      "intervention": "Keep two 32-lane SIMD groups per threadgroup. Increase the independent outputs per group from four to eight so the one-row affine8 dot products reuse each lane activation slice and sum. Restrict the opt-in M5 path to the 2304-to-3072 group-64 shape, retain stock affine weights and reduction order and keep the stock path as fallback.",
+      "scope": {
+        "adapter": "mlxl3",
+        "architecture": "inkling2_loop",
+        "chip": "Apple M5",
+        "model": "Inkling 2 Mini EXL3 3.33 bpw",
+        "memory_gib": 24,
+        "model_fingerprint": "8d70ffb7c229371420e75106ee0cff6cb811589ecfc3e3a1e70400da7100b968",
+        "model_revision": "d1248f8abc322dbaf82cd571f6e7eaca9f7d6dee",
+        "mtp_depth": 0,
+        "mlx_version": "0.32.2"
+      },
+      "workload": {
+        "primary_metric": "decode_tps",
+        "prompt_tokens": [
+          41,
+          45
+        ],
+        "max_tokens": 64,
+        "temperature": 0,
+        "context_length": 1048576,
+        "reuse_prompt_cache": false,
+        "lookup": true,
+        "dflash2": false,
+        "dspark": false,
+        "memory_saver": false,
+        "prompts": {
+          "primary": "Explain how a program cache can make repeated reads faster. Give one concrete example and explain three tradeoffs in short paragraphs.",
+          "holdout": "Write a Python function that returns the first repeated integer in a list. Include the function, two tests, and a short explanation of its time complexity."
+        },
+        "activation": "MLXL3_INKLING_AFFINE_R8=1 enabled the experimental one-row affine8 layout on Apple M5. The two timed prompts use the same lookup profile and token budget as the earlier Inkling projection benchmark."
+      },
+      "evidence": {
+        "base_commit": "21768f7dabfb7cd1cf751ef6f7c60f5ae322349a",
+        "candidate_commit": "242e7fa4ceb23357a91eefaf42afbf7dd4da5cce",
+        "runtime": "MLXL3 Desktop 2.0.39 saved lookup-only settings, byte-identical MLX 0.32.2 companion libraries and the pinned stock release control.",
+        "binary_sha256": {
+          "control": "c2a50cbb3ecab620256a7a3d7bf1e25bfbeb9d6f4909b60932444de2fbde0064",
+          "candidate": "111e55de76008b5db238e9e29e8341e5e55d3be08c9a0f4d27e63428c1053697",
+          "physical_test": "a149452cb1c60dab3ab396d8bbb700758ce6382ed4e31733554eb3e32e19f5c1"
+        },
+        "quality": "The physical M5 test matched stock affine8 FP16 bytes using real Q and gate projections. All 48 matched bridge requests, including warmups, preserved the reference output digest, text, stopping and lookup counters. Each complete request emitted 64 tokens, with 63 in the decode interval.",
+        "lookup_evidence": {
+          "primary": {
+            "token_hash": "9dc48cc563fa5581",
+            "accepted_tokens": 18,
+            "blocks": 5,
+            "held_steps": 1,
+            "plain_steps": 40,
+            "proposed_tokens": 20,
+            "width_blocks": [
+              0,
+              0,
+              1,
+              1,
+              2,
+              0,
+              0,
+              1
+            ]
+          },
+          "held_out": {
+            "token_hash": "b04c73cdb0168996",
+            "accepted_tokens": 7,
+            "blocks": 3,
+            "held_steps": 1,
+            "plain_steps": 53,
+            "proposed_tokens": 9,
+            "width_blocks": [
+              0,
+              0,
+              1,
+              1,
+              1,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "resident_protocol": "Each arm loaded one model and ran one warmup and two timed requests per prompt. Pair order was AB, BA, BA, AB, AB, BA, BA, AB. The primary effect is the median of the paired relative changes. The central rank interval for eight pairs uses the second and seventh ordered changes and has 92.97% nominal coverage under independent pairs.",
+        "orders_by_power": {
+          "AC Power": [
+            "AB",
+            "BA",
+            "BA",
+            "AB",
+            "AB"
+          ],
+          "Battery Power": [
+            "BA",
+            "BA",
+            "AB"
+          ]
+        },
+        "trials": [
+          {
+            "process": "resident",
+            "power": "AC Power",
+            "pairs": 5,
+            "prompt": "explanation",
+            "prompt_tokens": 41,
+            "control_tps": 27.356,
+            "candidate_tps": 27.962,
+            "paired_changes_pct": [
+              -4.703,
+              2.575,
+              2.224,
+              -5.173,
+              -3.203
+            ],
+            "median_paired_change_pct": -3.203,
+            "median_rank_interval_pct": null,
+            "median_by_order_pct": {
+              "AB": -4.703,
+              "BA": 2.399
+            },
+            "median_ttft_ms": {
+              "A": 761.501,
+              "B": 683.025
+            },
+            "max_mlx_peak_bytes": {
+              "A": 13883093364,
+              "B": 13883093364
+            }
+          },
+          {
+            "process": "resident",
+            "power": "AC Power",
+            "pairs": 5,
+            "prompt": "held-out code",
+            "prompt_tokens": 45,
+            "control_tps": 24.303,
+            "candidate_tps": 24.665,
+            "paired_changes_pct": [
+              -5.75,
+              1.139,
+              1.489,
+              -3.198,
+              -2.29
+            ],
+            "median_paired_change_pct": -2.29,
+            "median_rank_interval_pct": null,
+            "median_by_order_pct": {
+              "AB": -3.198,
+              "BA": 1.314
+            },
+            "median_ttft_ms": {
+              "A": 851.29,
+              "B": 747.626
+            },
+            "max_mlx_peak_bytes": {
+              "A": 13903836020,
+              "B": 13903836020
+            }
+          },
+          {
+            "process": "resident",
+            "power": "Battery Power",
+            "pairs": 3,
+            "prompt": "explanation",
+            "prompt_tokens": 41,
+            "control_tps": 28.05,
+            "candidate_tps": 28.956,
+            "paired_changes_pct": [
+              7.522,
+              3.225,
+              -10.216
+            ],
+            "median_paired_change_pct": 3.225,
+            "median_rank_interval_pct": null,
+            "median_by_order_pct": {
+              "AB": -10.216,
+              "BA": 5.374
+            },
+            "median_ttft_ms": {
+              "A": 800.311,
+              "B": 691.69
+            },
+            "max_mlx_peak_bytes": {
+              "A": 13883093364,
+              "B": 13883093364
+            }
+          },
+          {
+            "process": "resident",
+            "power": "Battery Power",
+            "pairs": 3,
+            "prompt": "held-out code",
+            "prompt_tokens": 45,
+            "control_tps": 24.191,
+            "candidate_tps": 25.68,
+            "paired_changes_pct": [
+              6.17,
+              6.16,
+              -10.096
+            ],
+            "median_paired_change_pct": 6.16,
+            "median_rank_interval_pct": null,
+            "median_by_order_pct": {
+              "AB": -10.096,
+              "BA": 6.165
+            },
+            "median_ttft_ms": {
+              "A": 881.284,
+              "B": 741.084
+            },
+            "max_mlx_peak_bytes": {
+              "A": 13903836020,
+              "B": 13903836020
+            }
+          }
+        ],
+        "controlled_power": [
+          {
+            "power_counts": {
+              "AC Power": 5
+            },
+            "pressure_levels": {
+              "1": 22
+            },
+            "power_observations": 294,
+            "sources": {
+              "AC Power": 276,
+              "Battery Power": 18
+            },
+            "max_gap_seconds": 1.548516035079956,
+            "battery_pct": [
+              80
+            ],
+            "terminal_event": "failed",
+            "quality_pairs": 30
+          },
+          {
+            "power_counts": {
+              "Battery Power": 3
+            },
+            "pressure_levels": {
+              "1": 13
+            },
+            "power_observations": 154,
+            "sources": {
+              "Battery Power": 154
+            },
+            "max_gap_seconds": 1.0227797031402588,
+            "battery_pct": [
+              80
+            ],
+            "terminal_event": "complete",
+            "quality_pairs": 18
+          }
+        ],
+        "excluded_uncontrolled_pairs": 0,
+        "artifact_sha256": {
+          "candidate.patch": "de06519160e19c6707cd9f3472bcb8ae46cba649059ee21ef0f5294779261f8d",
+          "gpu-quality.log": "afaecb2970ffa3675de27454bdfbf512d18d8a5d71b3b8a18697805a462b50db",
+          "build.log": "8ad9c756b53c159456a7d19b31503cffca1df926653c2676ee2a03fd93a28408",
+          "protocol.md": "5b2395100a9d8f3c14bdd843fb63b0560ef90d88aec7b805bf5c0ac933a56163",
+          "benchmark.py": "ae619ba3385f7ee2d28660113e2895ac1b96aa8d87ad236ca85f2b91b94b9cbf",
+          "benchmark-ac.py": "24cc1251ccfc41f2d73e1f8a0d8f25dd4e3e585b00de8c419e21a61726cd3fc5",
+          "verify-inkling.py": "cd8d8310765cbd40530289d40ce06f3c0baf178b7401d21760d6802740ac1fd2",
+          "summarize.py": "9fb50d86d1b9c5ec5c542eb1278b634d729933ad1be11f5d0087d9d111cedd87",
+          "watch-power.py": "69480f8185171a86fe5d665672dd3ede56dcbb9370cc7f1b061ae4ec44d3eb96",
+          "resident.jsonl": "6122066dde39f5aadb6666301baf789cc3b5e74d1d607d2ff5e7cd189f06f750",
+          "resident.power.jsonl": "f4eac11379c9999965e8f0d7c86cf7c22008cb48e14eee09c616191629b970f6",
+          "resident-remainder.jsonl": "a410ab392ea07b22afd119237d87a82704141182a5e93fac38b8d22b6f86923d",
+          "resident-remainder.power.jsonl": "98178001c4e47b3b327111d3d458e416253c0cb3b074136392e904c43bc95b8d",
+          "summary.json": "e948f99788a942f04b8f69ec6ced21801d9b805f032f60ab41ed04ee911fa4a8",
+          "kani.log": "4f0e43080f573c5ba03b424c4c3914be8532b4524273b3025c8be9761f859a1a",
+          "profile-control.summary.json": "8d11f30b4d01a4b85e3f2e1f513b8fe3e87cb243f6dad76bbe7bcb4bceacaf1a",
+          "profile-control.gpu.ndjson": "4749b91c5b0c36dfecf273e289abd0d6ebcb75b08cb26217f19672b4f2d99c36",
+          "profile-control.ndjson": "00ed8382b75bbdf07e9c9170675dbcf06e61b9124373d8307cd7d437ceef9ac8",
+          "profile-control.clock.ndjson": "e4ebd535e4ff6bb30375918c67025a313218fbb7c1347204b88b0a95179cb999",
+          "profile-control.power.jsonl": "4f0850b6e7d906dc2e0bd75ed88b0e4a95593ca5be1806c42b83e7ff76103088",
+          "profile-candidate.summary.json": "57657bc42b3a169e440ff50e90b2f346ce5b6d6387f43b45d9f9e39c8f1755dc",
+          "profile-candidate.gpu.ndjson": "d56b8783e9a515147838b3c865114a17c28f4b11753ee6b2629fcf1ba3797748",
+          "profile-candidate.ndjson": "1cdb8c9f5683fa7cda3fb1cd8c0cee886de8299227faa35f32c36327fb95582c",
+          "profile-candidate.clock.ndjson": "3c08896ddd1f03f7c23fc2a6be571ac2740522a9d7077cf46ae0cb4918e87bac",
+          "profile-candidate.power.jsonl": "5a8a1073a44e34ec4bb34ca13e8ae8281dd61ba06c20bf144a53cfde22f55e2b",
+          "journal.md": "24e4fdba67c9307589c43f30e415968d94ff65e3abd7ecbb4307583414cdccdb"
+        },
+        "profiling": {
+          "control": {
+            "experimental_dispatches": 0,
+            "family_dispatches": 2352,
+            "family_envelope_ms": 107.251,
+            "eligible_kernels": [
+              "affine_qmv_fast_float16_t_gs_64_b_8_batch_0"
+            ]
+          },
+          "candidate": {
+            "experimental_dispatches": 672,
+            "family_dispatches": 2352,
+            "family_envelope_ms": 102.197,
+            "eligible_kernels": [
+              "affine_qmv_fast_float16_t_gs_64_b_8_batch_0",
+              "custom_kernel_mlxl3_inkling_qmv_rows_b8_g64_k2304_n3072_r1_f1_v1_r8_uint32_t_float16_t_float16_t_float16_t_float16_t"
+            ]
+          }
+        }
+      },
+      "summary": "On AC Power (5 pairs), median resident decode on the explanation prompt was 27.356 -> 27.962 tok/s (-3.20% median paired change). On AC Power (5 pairs), median resident decode on the held-out code prompt was 24.303 -> 24.665 tok/s (-2.29% median paired change). On Battery Power (3 pairs), median resident decode on the explanation prompt was 28.050 -> 28.956 tok/s (+3.23% median paired change). On Battery Power (3 pairs), median resident decode on the held-out code prompt was 24.191 -> 25.680 tok/s (+6.16% median paired change). The campaign crossed power sources. The separately reported groups are descriptive and provide no confirmed throughput gain. The split-buffer capture is diagnostic and uses different scheduling from the paired resident throughput measurements.",
+      "validation": "Check exact projection values and greedy bridge parity before any port. Measure occupancy and repeat separate prompt families before changing dispatch geometry or activating it for other model paths."
+    }
+  ]
+}

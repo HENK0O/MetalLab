@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 
-from . import investigations
+from . import guided_comparison, investigations
 from .store import Problem, digest, encode, now
 from .system import accelerator_lock, disk_guard, memory_pressure_level
 
@@ -670,8 +670,9 @@ class Scheduler:
                             ),
                         )
 
-        def measure(case, delta, side):
+        def measure(case, delta, side, selected_engine=None):
             check(True)
+            measured_engine = selected_engine or engine
             spec = dict(workload)
             if case == "held-out":
                 spec["prompt"] = spec["held_out_prompt"]
@@ -679,12 +680,15 @@ class Scheduler:
                 report_progress("launching_runtime")
             try:
                 measured = adapters.benchmark(
-                    engine,
+                    measured_engine,
                     model,
                     spec,
                     delta,
                     cancelled=cancelled,
-                    timeout=max(0.1, deadline - time.monotonic()),
+                    timeout=min(
+                        300 if job["kind"] == guided_comparison.SOURCE else limit,
+                        max(0.1, deadline - time.monotonic()),
+                    ),
                     workdir=scratch,
                     progress=report_progress if live_baseline else None,
                     **({"runtime_profile": runtime_profile} if runtime_profile else {}),
@@ -697,8 +701,8 @@ class Scheduler:
             check()
             identity = digest(
                 {
-                    "tree": engine.get("tree"),
-                    "runtime": engine.get("runtime_digest"),
+                    "tree": measured_engine.get("tree"),
+                    "runtime": measured_engine.get("runtime_digest"),
                     "model": model.get("fingerprint"),
                     "workload": spec,
                     "hardware": [hardware.get("chip"), hardware.get("arch"), hardware.get("os_build")],
@@ -768,6 +772,9 @@ class Scheduler:
                     effective_config=sample["effective_config"],
                     diagnosis="Phase rates describe this workload. Dispatch traces or a controlled comparison are needed to attribute a bottleneck.",
                 )
+            return
+        if job["kind"] == guided_comparison.SOURCE:
+            guided_comparison.execute(self.s, target, run, hardware, check, measure)
             return
         plan = {k: v for k, v in target["plan"].items() if k not in ("per_job_seconds", "objective")}
         if workload["prompt"] == workload["held_out_prompt"]:

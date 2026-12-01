@@ -1,20 +1,8 @@
-import { useEffect, useState } from "react";
-import {
-  Activity,
-  ArrowRight,
-  Clock3,
-  Cpu,
-  Database,
-  Gauge,
-  Play,
-  Timer,
-  Waves,
-  X,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Clock3, Cpu, Play, Waves, X } from "lucide-react";
 import {
   ActionForm,
   Choice,
-  DataTable,
   Details,
   Empty,
   ExportPanel,
@@ -39,6 +27,13 @@ import {
   title,
 } from "./api";
 import { Profiles } from "./profiles";
+import { RunHistory } from "./run-history";
+import {
+  displayedMetric,
+  metricValue,
+  metricsList,
+  runCondition,
+} from "./run-measurements";
 import type { Entry, ObjectData, ViewProps } from "./api";
 
 export function useDetail(collection: string, entry: Entry | undefined) {
@@ -83,53 +78,11 @@ export function useDetail(collection: string, entry: Entry | undefined) {
     error,
   };
 }
-function metricValue(metrics: ObjectData, key: string): number | undefined {
-  const raw = metrics[key];
-  return number(raw) ?? number(object(raw).value);
-}
-const metricsList = [
-  {
-    label: "Prefill throughput",
-    keys: ["prefill_tps", "prompt_tps", "prefill_tokens_per_second"],
-    unit: "tok/s",
-    icon: Activity,
-  },
-  {
-    label: "Decode throughput",
-    keys: ["decode_tps", "generation_tps", "decode_tokens_per_second"],
-    unit: "tok/s",
-    icon: Gauge,
-  },
-  {
-    label: "First token",
-    keys: ["ttft_ms", "time_to_first_token_ms", "ttft_s"],
-    unit: "ms",
-    icon: Timer,
-  },
-  {
-    label: "Peak allocator",
-    keys: [
-      "peak_memory_bytes",
-      "peak_alloc_bytes",
-      "peak_memory_gb",
-      "peak_memory_mb",
-      "peak_bytes",
-    ],
-    unit: "MiB",
-    icon: Database,
-  },
-];
 function Metrics({ metrics }: { metrics: ObjectData }) {
   return (
     <div className="metric-strip">
       {metricsList.map((def) => {
-        const key = def.keys.find((k) => metricValue(metrics, k) !== undefined),
-          raw = key ? metricValue(metrics, key) : undefined;
-        let value = raw;
-        if (value !== undefined && key?.endsWith("bytes")) value /= 1048576;
-        if (value !== undefined && key?.endsWith("_gb")) value *= 1e9 / 1048576;
-        if (value !== undefined && key?.endsWith("_mb")) value *= 1e6 / 1048576;
-        if (value !== undefined && key === "ttft_s") value *= 1000;
+        const value = displayedMetric(metrics, def.keys);
         const Icon = def.icon;
         return (
           <article className="metric" key={def.label}>
@@ -152,7 +105,7 @@ function Metrics({ metrics }: { metrics: ObjectData }) {
     </div>
   );
 }
-function Phases({ metrics }: { metrics: ObjectData }) {
+function Phases({ run, metrics }: { run: Entry; metrics: ObjectData }) {
   const first = metricValue(metrics, "ttft_ms");
   const total = metricValue(metrics, "total_ms");
   const load = metricValue(metrics, "load_ms");
@@ -170,7 +123,7 @@ function Phases({ metrics }: { metrics: ObjectData }) {
   return (
     <Section
       title="Phase timing"
-      detail="Model load is timed separately from the generation request."
+      detail={`${runCondition(run)} Model load is timed separately from the generation request.`}
       action={<Waves aria-hidden size={18} />}
     >
       {sum > 0 ? (
@@ -218,9 +171,21 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
   const selectedRow = selected
     ? ordered.find((r) => r.id === selected)
     : ordered[0];
+  const runTitle = useRef<HTMLDivElement>(null);
+  const selectedRunId = selectedRow?.id;
+  useEffect(() => {
+    if (selected && selected === selectedRunId) runTitle.current?.focus();
+  }, [selected, selectedRunId]);
   const { data: run, error } = useDetail("runs", selectedRow);
   const ready = !!(w.engines.length && w.models.length && w.workloads.length);
   const metrics = object(run?.metrics);
+  const manifest = object(run?.manifest);
+  const frozenEngine = object(manifest.engine);
+  const frozenModel = object(manifest.model);
+  const frozenWork = object(manifest.workload);
+  const frozenProfile = object(
+    manifest.runtime_profile ?? run?.runtime_profile,
+  );
   const workload = w.workloads.find((e) => e.id === run?.workload_id),
     engine = w.engines.find((e) => e.id === run?.engine_id);
   const model = w.models.find((e) => e.id === run?.model_id);
@@ -288,7 +253,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
       {error && <Failure message={error} />}
       {run && (
         <>
-          <div className="run-title">
+          <div className="run-title" ref={runTitle} tabIndex={-1}>
             <div className="run-symbol">
               <Cpu size={22} />
             </div>
@@ -298,7 +263,26 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
                 {title(workload, string(run.name, "Baseline measurement"))}
               </h2>
             </div>
-            <Tag value={run.status ?? "completed"} />
+            <div className="run-title-actions">
+              <Tag value={run.status ?? "completed"} />
+              {run.status === "completed" && engine && model && workload && (
+                <ActionForm
+                  key={run.id}
+                  secondary
+                  button="Repeat baseline"
+                  pendingLabel="Queuing…"
+                  onRun={async (_, key) => {
+                    const queued = await submit<Entry>(
+                      "/baselines/" + encodeURIComponent(run.id) + "/repeat",
+                      {},
+                      key,
+                    );
+                    await refresh();
+                    location.hash = link("Runs", string(queued.run_id));
+                  }}
+                />
+              )}
+            </div>
           </div>
           <div className="run-meta">
             <span>
@@ -326,7 +310,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
           </div>
           {tab === "Overview" && (
             <>
-              <Phases metrics={metrics} />
+              <Phases run={run} metrics={metrics} />
               <Section
                 title="Run evidence"
                 action={<ExportPanel id={run.id} />}
@@ -339,10 +323,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
                       workload: title(workload),
                       engine: title(engine),
                       model: title(model),
-                      condition:
-                        run.condition ??
-                        object(run.manifest).condition ??
-                        object(run.manifest).cache_condition,
+                      condition: runCondition(run),
                     }}
                   />
                   <a
@@ -357,13 +338,28 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
           )}
           {tab === "Manifest" && (
             <Section title="Frozen run manifest">
-              <pre>{JSON.stringify(run.manifest ?? {}, null, 2)}</pre>
-              {Boolean(object(run.manifest).hardware) && (
+              <Properties
+                value={{
+                  engine_revision: frozenEngine.commit,
+                  checkpoint: frozenModel.name,
+                  workload: frozenWork.name,
+                  prompt_tokens: number(
+                    object(list(run.samples)[0]).prompt_tokens,
+                  ),
+                  generation_limit: frozenWork.max_tokens,
+                  seed: frozenWork.seed,
+                  model_profile: frozenProfile.label ?? frozenProfile.source,
+                  startup_conditions: runCondition(run),
+                  quality_protocol: manifest.quality,
+                }}
+              />
+              {manifest.hardware !== undefined && (
                 <Details
-                  value={object(run.manifest).hardware}
+                  value={manifest.hardware}
                   label="Hardware and environment"
                 />
               )}
+              <Details label="Full manifest (JSON)" value={manifest} />
             </Section>
           )}
           {tab === "Raw samples" && (
@@ -439,52 +435,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
             ))}
         </Section>
       )}
-      <Section
-        title="Run history"
-        detail={
-          ordered.length +
-          " recorded " +
-          (ordered.length === 1 ? "baseline" : "baselines")
-        }
-      >
-        {ordered.length ? (
-          <DataTable
-            label="Run history"
-            rows={ordered}
-            rowKey={(r) => r.id}
-            columns={[
-              {
-                label: "Workload",
-                sort: (r) =>
-                  title(
-                    w.workloads.find((x) => x.id === r.workload_id),
-                    r.id,
-                  ),
-                cell: (r) => (
-                  <a href={link("Runs", r.id)}>
-                    {title(
-                      w.workloads.find((x) => x.id === r.workload_id),
-                      r.id,
-                    )}
-                  </a>
-                ),
-              },
-              {
-                label: "Created",
-                sort: (r) => string(r.created_at),
-                cell: (r) => displayDate(r.created_at),
-              },
-              {
-                label: "State",
-                sort: (r) => string(r.status),
-                cell: (r) => <Tag value={r.status ?? "completed"} />,
-              },
-            ]}
-          />
-        ) : (
-          <Empty title="No measurements recorded" />
-        )}
-      </Section>
+      <RunHistory runs={ordered} workspace={w} />
       {w.jobs.length > 0 && (
         <Section title="Job activity">
           {w.jobs.slice(0, 12).map((j) => (

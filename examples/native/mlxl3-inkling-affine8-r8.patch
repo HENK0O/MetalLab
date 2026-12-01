@@ -1,0 +1,298 @@
+diff --git a/native/shaders/inkling_qmv_rows.metal b/native/shaders/inkling_qmv_rows.metal
+index 7649a969..03ede51b 100644
+--- a/native/shaders/inkling_qmv_rows.metal
++++ b/native/shaders/inkling_qmv_rows.metal
+@@ -3,13 +3,14 @@
+ // threadgroup: each vector follows exactly the operations of the 1-vector kernel (same lane slices, same
+ // `load_vector` / `qdot` sequences, same `simd_sum`), while a block's weights, scales and biases are read once for
+ // all the vectors. Header defines: BITS (4 or 8), GROUP, IN_DIMS (K), OUT_DIMS (N), ROWS, FAST (1: qmv_fast,
+-// 0: qmv). Inputs `w` (u32), `scales`, `biases`, `x` ([ROWS, K], half); output `y` ([ROWS, N], half).
++// 0: qmv), OUTPUTS_PER_GROUP (4 or 8). Inputs `w` (u32), `scales`, `biases`, `x` ([ROWS, K], half);
++// output `y` ([ROWS, N], half).
+     constexpr int SIMD = 32;
+     constexpr int pack_factor = 32 / BITS;
+     constexpr int bytes_per_pack = 4;
+     constexpr int packs_per_thread = FAST ? 2 : 1;
+     constexpr int num_simdgroups = 2;
+-    constexpr int results_per_simdgroup = 4;
++    constexpr int results_per_simdgroup = OUTPUTS_PER_GROUP;
+     constexpr int values_per_thread = pack_factor * packs_per_thread;
+     constexpr int block_size = values_per_thread * SIMD;
+     constexpr int scale_step_per_thread = GROUP / values_per_thread;
+diff --git a/native/src/contracts.rs b/native/src/contracts.rs
+index f507c8a3..7f527dad 100644
+--- a/native/src/contracts.rs
++++ b/native/src/contracts.rs
+@@ -4676,3 +4676,48 @@ fn q36_head_lane_layout_admission_and_grid() {
+     kani::cover!(prepared && splits == 2 && simdgroups == 8 && rows == 3 && layout.is_none());
+     kani::cover!(!prepared && splits == 1 && simdgroups == 8 && rows == 4 && layout.is_none());
+ }
++
++#[cfg(any(feature = "mlx", kani))]
++pub(crate) const INKLING_AFFINE8_R8_OUTPUTS_PER_GROUP: i32 = 8;
++
++#[cfg(any(feature = "mlx", kani))]
++pub(crate) fn inkling_affine8_r8_shape(shape: [i32; 5]) -> bool {
++    shape == [1, 2304, 3072, 64, 8]
++}
++
++#[cfg(kani)]
++#[kani::proof]
++fn inkling_affine8_r8_output_and_input_bounds() {
++    let shape: [i32; 5] = kani::any();
++    if inkling_affine8_r8_shape(shape) {
++        let [rows, input, output, group, bits] = shape;
++        let per_group = INKLING_AFFINE8_R8_OUTPUTS_PER_GROUP;
++        let per_block = 2 * per_group;
++        let blocks = output / per_block;
++        assert!(rows == 1 && bits == 8 && group == 64);
++        assert_eq!(input % 256, 0);
++        assert_eq!(blocks * per_block, output);
++        let (block, simdgroup, row): (i32, i32, i32) = kani::any();
++        if (0..blocks).contains(&block)
++            && (0..2).contains(&simdgroup)
++            && (0..per_group).contains(&row)
++        {
++            let column = block * per_block + simdgroup * per_group + row;
++            assert!((0..output).contains(&column));
++            assert_eq!(column / per_block, block);
++            assert_eq!((column % per_block) / per_group, simdgroup);
++            assert_eq!(column % per_group, row);
++            kani::cover!(column == output - 1);
++        }
++        let (chunk, lane): (i32, i32) = kani::any();
++        if (0..input / 256).contains(&chunk) && (0..32).contains(&lane) {
++            let lane_input = chunk * 256 + lane * 8;
++            assert!(lane_input >= 0 && lane_input + 7 < input);
++            assert!((lane_input / group) < input / group);
++            kani::cover!(lane_input + 7 == input - 1);
++        }
++        kani::cover!(true);
++    } else {
++        kani::cover!(shape == [2, 2304, 3072, 64, 8]);
++    }
++}
+diff --git a/native/src/inkling2.rs b/native/src/inkling2.rs
+index 965e402c..7043962a 100644
+--- a/native/src/inkling2.rs
++++ b/native/src/inkling2.rs
+@@ -103,6 +103,27 @@ impl Drop for VerifyScope {
+     }
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum QmvOutputTile {
++    Four,
++    Eight,
++}
++
++fn inkling_affine_r8_enabled() -> Result<bool> {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if let Some(&enabled) = ENABLED.get() {
++        return Ok(enabled);
++    }
++    let enabled = std::env::var("MLXL3_INKLING_AFFINE_R8").as_deref() == Ok("1")
++        && crate::array::is_m5_gpu()?;
++    Ok(*ENABLED.get_or_init(|| enabled))
++}
++
++#[cfg(test)]
++thread_local! {
++    static AFFINE_R8_DISPATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
+ /// INVARIANT-2026-11-24-INK2M-L1L4 (L1): `x @ dequant(w)^T` for the rows of `x` (`[M, K]`, M <= 16) in one launch,
+ /// each row with exactly the arithmetic of MLX 0.32.2's 1-row affine product (`qmv_fast` when N % 8 == 0 and K is a
+ /// multiple of the fast block, `qmv` otherwise), the weights read once per block for all rows; `None` outside
+@@ -114,6 +135,7 @@ fn qmv_rows(
+     biases: &Array,
+     group: i32,
+     bits: i32,
++    tile: QmvOutputTile,
+ ) -> Result<Option<Array>> {
+     let &[rows, k] = x.shape() else {
+         return Ok(None);
+@@ -138,14 +160,30 @@ fn qmv_rows(
+     if !fast && k % (32 / bits * 32) != 0 && k < 32 / bits * 32 {
+         return Ok(None);
+     }
+-    let blocks = (n + 7) / 8;
++    let (outputs_per_group, suffix) = match tile {
++        QmvOutputTile::Four => (4, ""),
++        QmvOutputTile::Eight => {
++            if !fast
++                || x.dtype() != Dtype::Float16
++                || !crate::contracts::inkling_affine8_r8_shape([rows, k, n, group, bits])
++            {
++                return Ok(None);
++            }
++            (
++                crate::contracts::INKLING_AFFINE8_R8_OUTPUTS_PER_GROUP,
++                "_r8",
++            )
++        }
++    };
++    let columns_per_block = 2 * outputs_per_group;
++    let blocks = (n + columns_per_block - 1) / columns_per_block;
+     let header = format!(
+-        "#define BITS {bits}\n#define GROUP {group}\n#define IN_DIMS {k}\n#define OUT_DIMS {n}\n#define ROWS {rows}\n#define FAST {}\n",
++        "#define BITS {bits}\n#define GROUP {group}\n#define IN_DIMS {k}\n#define OUT_DIMS {n}\n#define ROWS {rows}\n#define FAST {}\n#define OUTPUTS_PER_GROUP {outputs_per_group}\n",
+         u8::from(fast)
+     );
+     let out = crate::array::metal_kernel(
+         &format!(
+-            "mlxl3_inkling_qmv_rows_b{bits}_g{group}_k{k}_n{n}_r{rows}_f{}_v1",
++            "mlxl3_inkling_qmv_rows_b{bits}_g{group}_k{k}_n{n}_r{rows}_f{}_v1{suffix}",
+             u8::from(fast)
+         ),
+         &["w", "scales", "biases", "x"],
+@@ -511,7 +549,8 @@ impl Linear {
+                 bits,
+                 group,
+             } = self
+-                && let Some(out) = qmv_rows(x, w, scales, biases, *group, *bits)?
++                && let Some(out) =
++                    qmv_rows(x, w, scales, biases, *group, *bits, QmvOutputTile::Four)?
+             {
+                 return Ok(out);
+             }
+@@ -529,9 +568,21 @@ impl Linear {
+                 biases,
+                 bits,
+                 group,
+-            } => x
+-                .astype(Dtype::Float16)?
+-                .quantized_matmul(w, scales, biases, *group, *bits),
++            } => {
++                if inkling_affine_r8_enabled()?
++                    && x.dtype() == Dtype::Float16
++                    && let ([1, k], [n, _]) = (x.shape(), scales.shape())
++                    && crate::contracts::inkling_affine8_r8_shape([1, *k, *n, *group, *bits])
++                    && let Some(out) =
++                        qmv_rows(x, w, scales, biases, *group, *bits, QmvOutputTile::Eight)?
++                {
++                    #[cfg(test)]
++                    AFFINE_R8_DISPATCHES.with(|count| count.set(count.get() + 1));
++                    return Ok(out);
++                }
++                x.astype(Dtype::Float16)?
++                    .quantized_matmul(w, scales, biases, *group, *bits)
++            }
+         }
+     }
+ }
+@@ -8045,7 +8096,7 @@ mod tests {
+             for m in 1..=8i32 {
+                 let x = random(m, k)?;
+                 let single = per_row(&x, |r| linear.forward_rows(r))?;
+-                let twin = qmv_rows(&x, w, scales, biases, *group, *b)?
++                let twin = qmv_rows(&x, w, scales, biases, *group, *b, QmvOutputTile::Four)?
+                     .context("twin outside its domain")?;
+                 ensure!(twin.shape() == single.shape(), "{label} m {m}: twin shape");
+                 let (t, s1) = (bits(&twin)?, bits(&single)?);
+@@ -8063,7 +8114,8 @@ mod tests {
+                     let current = |i: usize| linear.forward_rows(&xs[i]);
+                     let rows = |i: usize| per_row(&xs[i], |r| linear.forward_rows(r));
+                     let twin_f = |i: usize| -> Result<Array> {
+-                        qmv_rows(&xs[i], w, scales, biases, *group, *b)?.context("twin")
++                        qmv_rows(&xs[i], w, scales, biases, *group, *b, QmvOutputTile::Four)?
++                            .context("twin")
+                     };
+                     let (tc, ts, tt) = (time(&current)?, time(&rows)?, time(&twin_f)?);
+                     println!(
+@@ -8081,6 +8133,95 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    #[ignore = "requires an Apple M5, MLXL3_INKLING_MODEL and MLXL3_INKLING_AFFINE_R8=1"]
++    fn inkling_affine_t1_eight_outputs_match_stock() -> Result<()> {
++        ensure!(crate::array::is_m5_gpu()?, "expected an Apple M5 GPU");
++        ensure!(
++            inkling_affine_r8_enabled()?,
++            "the R8 experiment must be enabled"
++        );
++        let model_dir = std::env::var("MLXL3_INKLING_MODEL")?;
++        let model = Inkling2::load(Path::new(&model_dir))?;
++        let mut cases = 0;
++        let mut compared = 0;
++        for sliding in [true, false] {
++            let attention = &model
++                .layers
++                .iter()
++                .find(|layer| layer.attention.window.is_some() == sliding)
++                .context("missing attention kind")?
++                .attention;
++            for (name, linear) in [("q", &attention.q), ("gate", &attention.gate)] {
++                let Linear::Affine {
++                    w,
++                    scales,
++                    biases,
++                    bits,
++                    group,
++                } = linear
++                else {
++                    anyhow::bail!("{name} must use affine weights");
++                };
++                let k = scales.shape()[1] * *group;
++                let n = scales.shape()[0];
++                ensure!(crate::contracts::inkling_affine8_r8_shape([
++                    1, k, n, *group, *bits
++                ]));
++                for (seed, amplitude) in [(17, 0.125), (139, 0.75), (251, 2.0)] {
++                    let values: Vec<_> = (0..k)
++                        .map(|i| ((i * seed + i / 17) % 993 - 496) as f32 * amplitude / 496.0)
++                        .collect();
++                    let x = Array::from_f32(&values, &[1, k])?.astype(Dtype::Float16)?;
++                    let stock = x.quantized_matmul(w, scales, biases, *group, *bits)?;
++                    AFFINE_R8_DISPATCHES.with(|count| count.set(0));
++                    let candidate = linear.forward(&x)?;
++                    ensure!(
++                        AFFINE_R8_DISPATCHES.with(std::cell::Cell::get) == 1,
++                        "R8 did not dispatch"
++                    );
++                    ensure!(stock.shape() == [1, n] && candidate.shape() == [1, n]);
++                    ensure!(stock.dtype() == Dtype::Float16 && candidate.dtype() == Dtype::Float16);
++                    let stock = stock.astype(Dtype::Float32)?.to_f32()?;
++                    let candidate = candidate.astype(Dtype::Float32)?.to_f32()?;
++                    ensure!(stock.len() == n as usize && candidate.len() == stock.len());
++                    for (i, (expected, actual)) in stock.iter().zip(&candidate).enumerate() {
++                        ensure!(
++                            expected.is_finite()
++                                && actual.is_finite()
++                                && expected.to_bits() == actual.to_bits(),
++                            "{name} sliding={sliding} seed {seed} at {i}: {expected} vs {actual}",
++                        );
++                    }
++                    ensure!(
++                        stock
++                            .iter()
++                            .skip(8)
++                            .zip(&candidate)
++                            .any(|(a, b)| a.to_bits() != b.to_bits()),
++                        "projection cannot detect an eight-column indexing shift",
++                    );
++                    compared += candidate.len();
++                    cases += 1;
++                }
++                let two_rows = Array::zeros_dtype(&[2, k], Dtype::Float16)?;
++                AFFINE_R8_DISPATCHES.with(|count| count.set(0));
++                let fallback = linear.forward(&two_rows)?;
++                let stock = two_rows.quantized_matmul(w, scales, biases, *group, *bits)?;
++                ensure!(
++                    AFFINE_R8_DISPATCHES.with(std::cell::Cell::get) == 0,
++                    "R8 admitted two rows"
++                );
++                ensure!(fallback.shape() == [2, n] && fallback.to_bytes()? == stock.to_bytes()?);
++            }
++        }
++        ensure!(cases == 12 && compared == 36864);
++        println!(
++            "Bitwise parity with stock MLX: {compared} FP16 values across {cases} R8 dispatches"
++        );
++        Ok(())
++    }
++
+     /// INVARIANT-2026-11-24-INK2M-L1L4 oracle: with `MLXL3_INKLING_INVARIANT`, every row of `verify` (logits and
+     /// tap features) equals the AR step on the same state bit for bit, and so does the step after `commit` (the
+     /// committed states): rows en0 / fr0 / code0 / chat0, prefixes of 64 and 300 real tokens, blocks of 2, 3, 5

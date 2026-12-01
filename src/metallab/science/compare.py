@@ -73,11 +73,21 @@ def _summary(values, direction, seed):
     }
 
 
-def _quality(side):
+def _quality(side, *, allow_token_digests=False):
     evidence = side.get("quality", side)
     tokens = evidence.get("token_ids")
     reason = evidence.get("stop_reason") or evidence.get("finish_reason")
     count = evidence.get("generated_tokens", len(tokens) if isinstance(tokens, list) else None)
+    if allow_token_digests and tokens is None and (token_digest := evidence.get("ordered_token_digest")):
+        if type(count) is not int or count < 1 or not isinstance(reason, str) or not reason:
+            return "missing", None
+        if (
+            evidence.get("fallback")
+            or evidence.get("unexpected_fallback")
+            or evidence.get("parity") is False
+        ):
+            return "failed", None
+        return "ok", (token_digest, count, reason)
     if not isinstance(tokens, list) or not tokens or not isinstance(reason, str) or not reason:
         return "missing", None
     if any(type(token) is not int or token < 0 for token in tokens) or count != len(tokens):
@@ -115,7 +125,7 @@ def _signature(side, pair):
     return side.get("identity") or pair.get("identity")
 
 
-def compare(pairs, plan=None, phase="confirmation"):
+def compare(pairs, plan=None, phase="confirmation", *, allow_token_digests=False):
     plan = _config(plan)
     if phase not in {"screening", "confirmation"}:
         raise ScienceError("Choose screening or confirmation.")
@@ -172,8 +182,8 @@ def compare(pairs, plan=None, phase="confirmation"):
                 if not (rid or s.get("artifact_sha256") or s.get("artifact")):
                     incomplete = True
                     reasons.append(f"{name}: missing raw measurement reference.")
-            bq, bv = _quality(b)
-            cq, cv = _quality(c)
+            bq, bv = _quality(b, allow_token_digests=allow_token_digests)
+            cq, cv = _quality(c, allow_token_digests=allow_token_digests)
             if "failed" in (bq, cq) or (bv is not None and cv is not None and bv != cv):
                 failed = True
                 case_quality = "failed"

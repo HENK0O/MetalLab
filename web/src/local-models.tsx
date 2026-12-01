@@ -8,6 +8,7 @@ import {
   link,
   list,
   number,
+  errorText,
   object,
   readable,
   string,
@@ -24,8 +25,10 @@ interface DiscoveredModel {
   source: string;
   architecture: string | null;
   size_bytes: number | null;
+  context_limit?: number | null;
   ready: boolean;
   reason: string;
+  preparation_command?: string;
   engine_ready: boolean | null;
   engine_reason: string | null;
 }
@@ -33,6 +36,23 @@ interface SearchResult {
   items: DiscoveredModel[];
   searched: string[];
   truncated: boolean;
+}
+const initialModelScans = new Map<string, Promise<SearchResult>>();
+
+function scanDefaultFolders(workspaceKey: string) {
+  const scan = initialModelScans.get(workspaceKey);
+  if (scan) return scan;
+  const pending = submit<SearchResult>("/local-models/search", {});
+  initialModelScans.set(workspaceKey, pending);
+  return pending;
+}
+
+function rememberedModel(key: string) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
 }
 const activeStatuses = [
   "queued",
@@ -77,6 +97,7 @@ function registeredModels(workspace: Workspace): DiscoveredModel[] {
     const kind = entry.kind;
     if (!path || seen.has(path) || (kind !== "mlxl3" && kind !== "mlx-lm"))
       return [];
+    if (entry.ready === false) return [];
     seen.add(path);
     return [
       {
@@ -86,6 +107,7 @@ function registeredModels(workspace: Workspace): DiscoveredModel[] {
         source: "Registered model",
         architecture: string(entry.architecture),
         size_bytes: null,
+        context_limit: number(entry.context_limit) ?? null,
         ready: true,
         reason: "",
         engine_ready: null,
@@ -102,33 +124,115 @@ function ModelSearch({
   refresh: Refresh;
 }) {
   const [search, setSearch] = useState<SearchResult>();
-  const [selectedPath, setPath] = useState("");
-  const models = search?.items ?? registeredModels(workspace);
+  const [initial, setInitial] = useState<{
+    result?: SearchResult;
+    error?: string;
+  }>();
+  const [selectedPath, setPath] = useState<string>();
+  const [scanning, setScanning] = useState(false);
+  const workspaceKey = string(workspace.settings.workspace, "local");
+  const preferenceKey = "metallab.last-model.v1." + workspaceKey;
+  const [preferredModel, setPreferredModel] = useState(() =>
+    rememberedModel(preferenceKey),
+  );
+  const registered = registeredModels(workspace);
+  const { resolveEngine } = useEngineConnection();
+  function usable(model: DiscoveredModel) {
+    return (
+      model.ready &&
+      model.kind !== "unsupported" &&
+      (model.engine_ready !== false || !!resolveEngine(model.kind))
+    );
+  }
+  const shouldDiscover = !workspace.fixture && registered.length === 0;
+  useEffect(() => {
+    if (!shouldDiscover) return;
+    let current = true;
+    scanDefaultFolders(workspaceKey).then(
+      (result) => {
+        if (current) setInitial({ result });
+      },
+      (error) => {
+        if (current) setInitial({ error: errorText(error) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [shouldDiscover, workspaceKey]);
+  const findingModels = shouldDiscover && !initial;
+  const discovery = search ?? initial?.result;
+  const models = discovery?.items ?? registered;
+  const readyModels = models.filter(usable);
+  const previousPath = workspace.investigations.find((item) =>
+    readyModels.some((candidate) => candidate.path === item.model_path),
+  )?.model_path;
   const model =
     models.find((m) => m.path === selectedPath) ??
-    models.find((m) => m.ready) ??
-    models[0];
-  const { resolveEngine } = useEngineConnection();
-  const engine = model && resolveEngine(model.kind);
+    readyModels.find((m) => m.path === preferredModel) ??
+    readyModels.find((m) => m.path === previousPath) ??
+    readyModels[0];
   const inProgress = workspace.investigations.some((i) =>
     activeStatuses.includes(string(i.status)),
   );
-  const ready = !!model?.ready && (model.engine_ready !== false || !!engine);
   const summary =
     model &&
     [kindLabel(model.kind), model.architecture, modelSize(model.size_bytes)]
       .filter(Boolean)
       .join(" · ");
+  const searchBusy = findingModels || scanning;
+  const noModel = !model && !searchBusy;
+  const directFolder = !model?.ready && !findingModels;
+  function select(path: string) {
+    setPath(path);
+    const selected = models.find((item) => item.path === path);
+    if (!selected || !usable(selected)) return;
+    setPreferredModel(path);
+    try {
+      localStorage.setItem(preferenceKey, path);
+    } catch {
+      // The choice still applies during this visit.
+    }
+  }
   async function discover(data: FormData, key: string) {
     const folder = String(data.get("folder") ?? "").trim();
-    const response = await submit<SearchResult>(
-      "/local-models/search",
-      folder ? { folder } : {},
-      key,
-    );
-    setSearch(response);
-    setPath(model?.path ?? "");
+    setScanning(true);
+    try {
+      const pending = submit<SearchResult>(
+        "/local-models/search",
+        folder ? { folder } : {},
+        key,
+      );
+      if (!folder) initialModelScans.set(workspaceKey, pending);
+      setSearch(await pending);
+    } finally {
+      setScanning(false);
+    }
   }
+  const modelFolder = (
+    <details className="plan-options model-search-options">
+      <summary>Search a specific folder</summary>
+      <ActionForm
+        button="Search folder"
+        pendingLabel="Searching…"
+        secondary
+        disabled={searchBusy}
+        onRun={discover}
+      >
+        <label>
+          Model search folder
+          <input
+            name="folder"
+            maxLength={4096}
+            placeholder="/path/to/models"
+            required
+          />
+        </label>
+      </ActionForm>
+    </details>
+  );
+  const unavailable =
+    model ?? (noModel && models.length === 1 ? models[0] : undefined);
   return (
     <section
       aria-label="Model configuration"
@@ -136,9 +240,10 @@ function ModelSearch({
     >
       <div className="model-picker">
         <ActionForm
-          button="Find local models"
+          button={findingModels ? "Finding models…" : "Rescan models"}
           pendingLabel="Searching…"
           secondary
+          disabled={searchBusy}
           onRun={discover}
         >
           <label>
@@ -146,9 +251,16 @@ function ModelSearch({
             <select
               aria-label="Model"
               value={model?.path ?? ""}
-              onChange={(e) => setPath(e.target.value)}
+              disabled={!models.length}
+              onChange={(e) => select(e.target.value)}
             >
-              {!models.length && <option value="">Choose a local model</option>}
+              {!model && (
+                <option value="" disabled>
+                  {findingModels
+                    ? "Finding local models…"
+                    : "Choose a local model"}
+                </option>
+              )}
               {models.map((m) => (
                 <option key={m.path} value={m.path}>
                   {m.name}
@@ -156,80 +268,72 @@ function ModelSearch({
               ))}
             </select>
           </label>
-          <details className="model-search-options">
-            <summary>Search a specific folder</summary>
-            <label>
-              Model search folder
-              <input
-                name="folder"
-                maxLength={4096}
-                placeholder="/path/to/models"
-              />
-            </label>
-          </details>
         </ActionForm>
         {model && <p className="model-metadata">{summary}</p>}
-        {search && !models.length && (
+        {findingModels && (
           <p className="model-status" role="status">
-            No local models found. Choose a folder and search again.
+            Scanning common model folders…
           </p>
         )}
-        {search?.truncated && (
+        {!discovery && initial?.error && (
+          <p className="model-status" role="alert">
+            {initial.error}
+          </p>
+        )}
+        {discovery && noModel && (
+          <p className="model-status" role="status">
+            {models.length
+              ? "No compatible model is ready."
+              : "No local models found."}
+          </p>
+        )}
+        {discovery?.truncated && (
           <p className="model-status" role="status">
             Search limit reached. Choose a more specific folder to see other
             models.
           </p>
         )}
-        {model && !model.ready && (
-          <p className="model-status" role="status">
-            {model.reason}
-          </p>
+        {unavailable && !unavailable.ready && (
+          <div className="model-status" role="status">
+            <p>
+              {unavailable.reason ||
+                "Choose an EXL3 folder for MLXL3 Desktop or an MLX safetensors folder with a tokenizer."}
+            </p>
+            {unavailable.preparation_command && (
+              <pre className="model-preparation-command">
+                <code>{unavailable.preparation_command}</code>
+              </pre>
+            )}
+          </div>
         )}
+        {unavailable?.ready &&
+          !usable(unavailable) &&
+          unavailable.engine_reason && (
+            <p className="model-status" role="status">
+              {unavailable.engine_reason}
+            </p>
+          )}
+        {directFolder && modelFolder}
       </div>
       <ResearchAgentLaunch
         key={model?.path ?? "no-model"}
         workspace={workspace}
         modelPath={model?.path ?? ""}
         adapter={model?.kind ?? ""}
+        contextLimit={model?.context_limit ?? undefined}
+        runtimeAvailable={model?.engine_ready === true}
+        showMeasure
         canRun={!!model?.ready}
         disabled={inProgress}
         refresh={refresh}
+        advancedActions={!directFolder && modelFolder}
       />
-      <details className="benchmark-only">
-        <summary>Benchmark only</summary>
-        <ActionForm
-          secondary
-          button="Quick benchmark"
-          pendingLabel="Starting benchmark…"
-          disabled={!ready || inProgress}
-          onRun={async (_, key) => {
-            if (!model || !ready) return;
-            const result = await submit<Entry>(
-              "/investigations",
-              {
-                model_path: model.path,
-                ...(engine ? { engine_id: engine.id } : {}),
-              },
-              key,
-            );
-            await refresh();
-            location.hash = link("Setup", result.id);
-          }}
-        >
-          <p className="note">
-            Measure a controlled baseline and screen an eligible configuration
-            change.
-          </p>
-          {model?.ready && !ready && model.engine_reason && (
-            <p className="note">{model.engine_reason}</p>
-          )}
-        </ActionForm>
-      </details>
     </section>
   );
 }
 function BaselineMetrics({ run }: { run: Entry }) {
   const values = object(run.metrics);
+  const promptTokens = number(object(list(run.samples)[0]).prompt_tokens);
   const metrics = [
     { label: "Prefill throughput", key: "prefill_tps", unit: "tok/s" },
     { label: "Decode throughput", key: "decode_tps", unit: "tok/s" },
@@ -242,6 +346,11 @@ function BaselineMetrics({ run }: { run: Entry }) {
       aria-label="Baseline measurements"
     >
       <h3>Baseline measurements</h3>
+      {promptTokens !== undefined && (
+        <p className="note">
+          Measured prompt · {promptTokens.toLocaleString("en-US")} tokens
+        </p>
+      )}
       <dl className="phase-legend">
         {metrics.map((metric) => {
           const raw = number(values[metric.key]);
@@ -600,6 +709,13 @@ function Investigation({
     (j) => j.id === investigation.baseline_job_id,
   );
   const run = workspace.runs.find((r) => r.id === investigation.run_id);
+  const savedEngine = workspace.engines.find((e) => e.id === run?.engine_id);
+  const canReuse =
+    investigation.measure_only === true &&
+    state === "completed" &&
+    run?.status === "completed" &&
+    run.fixture !== true &&
+    !!savedEngine?.snapshot;
   const progress = investigationProgress(investigation, workspace, job, run);
   const research = !!investigation.research;
   const agentBusy = workspace.investigations.some((i) =>
@@ -691,7 +807,15 @@ function Investigation({
   return (
     <div className="optimization-progress">
       <Section
-        title={active ? "Investigation progress" : "Investigation results"}
+        title={
+          investigation.measure_only
+            ? active
+              ? "Measurement progress"
+              : "Model measurement"
+            : active
+              ? "Investigation progress"
+              : "Investigation results"
+        }
         action={<Tag value={progress.label} />}
       >
         <div className="padded">
@@ -724,15 +848,46 @@ function Investigation({
         {!active &&
           !research &&
           typeof investigation.model_path === "string" && (
-            <ResearchAgentLaunch
-              key={investigation.id}
-              workspace={workspace}
-              modelPath={investigation.model_path}
-              adapter={adapter}
-              previous={investigation}
-              disabled={agentBusy}
-              refresh={refresh}
-            />
+            <>
+              {canReuse && (
+                <div className="padded measurement-next-step">
+                  <p className="note">
+                    Reuse this workload and its saved runtime settings.
+                  </p>
+                  <ActionForm
+                    button="Analyze this measurement"
+                    disabled={agentBusy}
+                    onRun={async (_, key) => {
+                      const next = await submit<Entry>(
+                        "/investigations/" +
+                          encodeURIComponent(investigation.id) +
+                          "/research/reuse",
+                        {},
+                        key,
+                      );
+                      await refresh();
+                      location.hash = link("Setup", next.id);
+                    }}
+                  />
+                </div>
+              )}
+              <details className="disclosure" open={!canReuse}>
+                <summary>Start a new investigation</summary>
+                <p className="padded note">
+                  Investigate performance runs a new benchmark using the
+                  workload and runtime profile shown below.
+                </p>
+                <ResearchAgentLaunch
+                  key={investigation.id}
+                  workspace={workspace}
+                  modelPath={investigation.model_path}
+                  adapter={adapter}
+                  previous={investigation}
+                  disabled={agentBusy}
+                  refresh={refresh}
+                />
+              </details>
+            </>
           )}
         {!active &&
           research &&

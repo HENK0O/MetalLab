@@ -14,8 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import comparison_import, guided_comparison, reports
 from . import contracts as c
-from . import reports
 from .lab import Lab
 from .scheduler import Scheduler
 from .store import Problem, Store
@@ -211,6 +211,10 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
         body = data.model_dump()
         if data.engine_selection is None:
             body.pop("engine_selection")
+        if not data.measure_only:
+            body.pop("measure_only")
+        if data.workload_preset is None:
+            body.pop("workload_preset")
         return store.submit(
             req.headers.get("idempotency-key"),
             [req.url.path, body],
@@ -233,6 +237,10 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
         )
         return {
             "source": source.preview(),
+            "workload_caps": {
+                name: adapters.preset_workload(name, (found or {}).get("context_limit"))["max_tokens"]
+                for name in ("small", "medium", "long", "sustained")
+            },
             "desktop": {
                 "available": profile.get("available", False),
                 "label": profile.get("label", "MLXL3 Desktop"),
@@ -266,6 +274,16 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
         return submission(req, data, start)
 
+    @app.post(prefix + "/investigations/{rid}/research/reuse")
+    def research_from_measurement(req: Request, rid: str):
+        from .investigations import research_from_measurement
+
+        return store.submit(
+            req.headers.get("idempotency-key"),
+            [req.url.path],
+            lambda db: research_from_measurement(lab, db, rid),
+        )
+
     @app.get(prefix + "/investigations/{rid}/report")
     def research_report(rid: str, format: Literal["markdown", "json"] = "markdown"):
         with store.connection() as db:
@@ -287,6 +305,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
     @app.get(prefix + "/investigations/{rid}/summary")
     def research_summary(rid: str):
         from .research_agent import summarize_result
+        from .science.result_summary import BENCHMARK_DETAILS_VERSION
 
         with store.connection() as db:
             item = store.get(db, rid, "investigations")
@@ -294,10 +313,56 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             if not report_id:
                 raise Problem("report_pending", "The optimization report is not ready yet.", 404)
             summary = (item.get("research_summary") or {}).get("result_summary")
-            if summary:
+            detail_fields = (
+                "prior_benchmarks",
+                "baseline_label",
+                "baseline_metrics",
+                "experiment_brief",
+                "proposal_evidence",
+                "capture_plan",
+                "benchmark_details_version",
+            )
+            if (
+                summary
+                and summary.get("benchmark_details_version") == BENCHMARK_DETAILS_VERSION
+                and all(key in summary for key in detail_fields)
+            ):
                 return summary
             artifact = store.get(db, report_id, "artifacts")
-        return summarize_result(json.loads(store.artifact_bytes(artifact)))
+        result = summarize_result(json.loads(store.artifact_bytes(artifact)))
+        if summary:
+            fields = {key: result[key] for key in detail_fields}
+            return {**summary, **fields}
+        return result
+
+    @app.get(prefix + "/investigations/{rid}/verification")
+    def verification_status(rid: str):
+        with store.connection() as db:
+            return comparison_import.status(store, db, rid)
+
+    @app.get(prefix + "/investigations/{rid}/verification/template")
+    def verification_template(rid: str):
+        with store.connection() as db:
+            document = comparison_import.template(store, db, rid)
+        return JSONResponse(
+            document,
+            headers={"Content-Disposition": f'attachment; filename="metallab-comparison-{rid}.json"'},
+        )
+
+    @app.post(prefix + "/investigations/{rid}/verification")
+    def import_verification(req: Request, rid: str, data: comparison_import.ComparisonInput):
+        result = submission(req, data, lambda db, body: comparison_import.save(store, db, rid, body))
+        return comparison_import.public(result)
+
+    @app.get(prefix + "/investigations/{rid}/verification/guided")
+    def guided_verification_status(rid: str):
+        with store.connection() as db:
+            return guided_comparison.status(store, db, rid)
+
+    @app.post(prefix + "/investigations/{rid}/verification/guided")
+    def run_guided_verification(req: Request, rid: str, data: guided_comparison.GuidedInput):
+        submission(req, data, lambda db, body: guided_comparison.start(lab, db, rid, **body))
+        return guided_verification_status(rid)
 
     @app.post(prefix + "/investigations/{rid}/cancel")
     def cancel_investigation(rid: str):
@@ -320,6 +385,12 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
     @app.post(prefix + "/baselines")
     def baseline(req: Request, data: c.BaselineInput):
         return submission(req, data, lab.baseline)
+
+    @app.post(prefix + "/baselines/{rid}/repeat")
+    def repeat_baseline(req: Request, rid: str):
+        return store.submit(
+            req.headers.get("idempotency-key"), [req.url.path], lambda db: lab.repeat_baseline(db, rid)
+        )
 
     @app.post(prefix + "/experiments")
     def experiment(req: Request, data: c.ExperimentInput):

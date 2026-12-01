@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .contracts import EngineInput, WorkloadInput
+from .contracts import EngineInput, ResearchInput, WorkloadInput
 from .engine_source import EngineSource, choose_engine_source, verify_engine_selection
 from .store import Problem, now
 
@@ -149,6 +149,8 @@ def queue(lab, db, params, *, automatic: EngineSource | None = None):
             "engine_id": engine["id"] if engine else None,
             "status": "queued",
             "findings": [],
+            **({"measure_only": True} if params.get("measure_only") else {}),
+            **({"workload_preset": params["workload_preset"]} if params.get("workload_preset") else {}),
             **({"automatic_engine": selection} if selection is not None else {}),
             **(
                 {
@@ -221,7 +223,7 @@ def prepare(lab, item, check):
             "model_changed", "The checkpoint format changed after discovery. Find local models again."
         )
     check(True)
-    if item["adapter"] == "mlx-lm":
+    if item["adapter"] == "mlx-lm" and not item.get("measure_only"):
         # Long enough for the 128-token chunk recipe to exercise multiple chunks on
         # normal tokenizers. The measured prompt count controls eligibility.
         prompt = "A cache stores frequently used values, so a program can retrieve them quickly. " * 18
@@ -240,16 +242,39 @@ def prepare(lab, item, check):
                     "No usable MLXL3 Desktop profile was found. Select Controlled baseline or configure the profile in MLXL3 Desktop.",
                 )
             profile = None
-    workload = WorkloadInput(
-        name="Optimization research baseline" if research is not None else "Quick optimization check",
-        prompt=(research or {}).get("prompt") or prompt,
-        max_tokens=(research or {}).get("max_tokens", 16),
-    ).model_dump()
     limit = prepared_model.get("context_limit")
-    if isinstance(limit, int) and limit < 512 and not (research or {}).get("prompt"):
-        workload.update(
-            prompt="Explain how a cache helps a program.", max_tokens=min(16, max(1, limit // 4))
-        )
+    preset = item.get("workload_preset")
+    if preset:
+        from .adapters import preset_workload
+
+        workload = preset_workload(preset, limit if type(limit) is int else None)
+        if preset == "sustained" and (not isinstance(limit, int) or limit >= 256):
+            workload.update(
+                name="Sustained generation",
+                prompt="Write a detailed guide to caching in programs. Explain six different caching strategies with a concrete example for each.",
+                held_out_prompt="Write a detailed field guide to debugging performance. Describe six investigation techniques with a concrete example for each.",
+            )
+            workload.pop("suite_version")
+        else:
+            workload["preset"] = preset
+        workload = WorkloadInput(**workload).model_dump()
+    else:
+        label = "Optimization research baseline" if research is not None else "Quick optimization check"
+        workload = WorkloadInput(
+            name="Model measurement" if item.get("measure_only") else label,
+            prompt=(research or {}).get("prompt") or prompt,
+            max_tokens=(research or {}).get("max_tokens", 16),
+        ).model_dump()
+        if isinstance(limit, int) and limit < 512 and not (research or {}).get("prompt"):
+            workload.update(
+                prompt="Explain how a cache helps a program.",
+                max_tokens=min(workload["max_tokens"], 16, max(1, limit // 4)),
+            )
+    if research is not None or item.get("measure_only"):
+        if not workload.get("preset") and isinstance(limit, int) and limit < 128:
+            workload["held_out_prompt"] = "Name a color."
+        if workload["prompt"].strip() == workload["held_out_prompt"].strip():
+            workload["held_out_prompt"] = "Name a fruit."
     with lab.s.transaction() as db:
         current = lab.s.get(db, item["id"], "investigations")
         job = lab.s.get(db, current["job_id"], "jobs")
@@ -309,6 +334,64 @@ def queue_research(lab, db, item):
     job = lab.job(db, "optimization_research", item["id"])
     lab.s.event(db, item["id"], "analyzing", "Queued research for the optimization report.")
     return lab.s.update(db, item["id"], status="analyzing", analysis_job_id=job["id"])
+
+
+def research_from_measurement(lab, db, rid):
+    lab.ensure_real(db)
+    if any(row["status"] in ACTIVE for row in lab.s.items(db, "investigations")):
+        raise Problem("investigation_active", "Wait for the current investigation to finish.", 409)
+    previous = lab.s.get(db, rid, "investigations")
+    if previous["status"] != "completed" or not previous.get("measure_only") or not previous.get("run_id"):
+        raise Problem("measurement_required", "Choose a completed model measurement.", 409)
+    run = lab.check_baseline(db, previous["run_id"])
+    engine, model, workload = (
+        lab.s.get(db, run[key], kind)
+        for key, kind in (("engine_id", "engines"), ("model_id", "models"), ("workload_id", "workloads"))
+    )
+    manifest = run.get("manifest") or {}
+    if (
+        run.get("fixture")
+        or not engine.get("snapshot")
+        or not run.get("effective_config")
+        or any(
+            (manifest.get(section) or {}).get(key) != row.get(key) or not row.get(key)
+            for section, row, keys in (
+                ("engine", engine, ("commit", "runtime_digest")),
+                ("model", model, ("fingerprint",)),
+            )
+            for key in keys
+        )
+        or any(
+            (manifest.get("workload") or {}).get(key) != workload.get(key)
+            for key in ("prompt", "seed", "max_tokens", "held_out_prompt")
+        )
+    ):
+        raise Problem(
+            "measurement_scope",
+            "The measurement needs a matching saved engine source, workload, and settings. Start a new investigation to capture them.",
+            409,
+        )
+    options = ResearchInput().model_dump()
+    item = lab.s.add(
+        db,
+        "investigations",
+        {
+            "name": previous["name"],
+            "model_path": model["path"],
+            "adapter": engine["kind"],
+            "engine_id": engine["id"],
+            "run_id": run["id"],
+            "reused_measurement_id": rid,
+            "status": "analyzing",
+            "findings": [],
+            "research": options,
+            "research_progress": research_progress(
+                options, "source_review", "Reviewing the saved measurement."
+            ),
+        },
+        {"engine": engine["id"], "measurement": run["id"]},
+    )
+    return queue_research(lab, db, item)
 
 
 def finish(lab, db, rid):
@@ -405,6 +488,10 @@ def advance(lab):
                 continue
             if item["status"] == "benchmarking":
                 findings = findings_for(lab.s, db, item, run)
+                if item.get("measure_only"):
+                    lab.s.update(db, rid, findings=findings)
+                    lab.end(db, item, "completed", "Model measurement complete.")
+                    continue
                 tokens = (run.get("samples") or [{}])[0].get("prompt_tokens") or 0
                 step = run.get("effective_config", {}).get("prefill_step_size", 0)
                 if item["adapter"] == "mlx-lm" and tokens > 129 and step > 128:

@@ -1,0 +1,100 @@
+.run-title-actions,
+.run-comparison-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.run-title-actions .action-form {
+  padding: 0;
+}
+
+.run-title-actions .form-footer {
+  margin: 0;
+}
+
+.run-history-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 8px 12px;
+  padding: 12px 20px;
+}
+
+.run-history-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.run-history-filters select {
+  width: 100%;
+  min-width: 0;
+}
+
+.run-history-selection,
+.run-comparison-heading,
+.run-comparison > .note {
+  margin: 0;
+  padding: 0 20px 10px;
+}
+
+.run-history-selection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.run-history-selection .note {
+  margin: 0;
+}
+
+.run-comparison-heading {
+  justify-content: space-between;
+}
+
+.run-comparison-heading h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.run-comparison {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+
+.run-history-name small,
+.run-comparison th small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.run-compare-checkbox {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-button);
+}
+
+.run-comparison td {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .run-history-filters,
+  .run-history-selection,
+  .run-comparison-heading,
+  .run-comparison > .note {
+    padding-inline: 12px;
+  }
+
+  .run-comparison th,
+  .run-comparison td {
+    padding: 8px;
+  }
+}

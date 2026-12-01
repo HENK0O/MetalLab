@@ -120,6 +120,24 @@ def test_inventory_joins_workload_code_tests_risks_and_prior_results(analyzed):
         next(x for x in again["hypotheses"] if x["mechanism"] == "quantized_matmul")["status"]
         == "previously evaluated"
     )
+    with_matching_workload = analyze_repository(
+        db,
+        snap,
+        scope={**scope, "run_id": "new-run", "workload_id": "new-workload-record"},
+        measurement=sample,
+        history=[
+            {
+                **chosen,
+                "id": "prior",
+                "run_id": "r1",
+                "matched_baseline": True,
+                "decision": {"verdict": "regression"},
+            }
+        ],
+    )
+    repeated = next(h for h in with_matching_workload["hypotheses"] if h["mechanism"] == "quantized_matmul")
+    assert repeated["signature"] != chosen["signature"]
+    assert repeated["status"] == "previously evaluated"
 
 
 def test_declines_revision_mismatch_and_unknown_work(analyzed):
@@ -160,6 +178,18 @@ def test_provider_validates_refs_scope_and_separate_excerpt_consent(analyzed, mo
     assert idea["status"] == "review only" and idea["target"]["id"] in idea["evidence_ids"]
     assert all(set(item) == {"id", "mechanism"} for item in payloads[0]["targets"])
     assert snap["path"] not in json.dumps(payloads[0]) and scope["run_id"] not in json.dumps(payloads[0])
+    qwen_report = analyze_repository(
+        db, snap, scope={**scope, "architecture": "qwen3_5_moe"}, measurement=sample
+    )
+    suggest_hypotheses(qwen_report, **args)
+    prior = next(
+        row
+        for row in payloads[-1]["prior_experiments"]
+        if row["id"] == "METALLAB-Q36-MTP-VERIFY-READBACK-20261128"
+    )
+    assert prior["outcome"] == "rejected"
+    assert "condition_match" in prior and "validation" in prior
+    assert snap["path"] not in json.dumps(payloads[-1]) and "model_fingerprint" not in json.dumps(prior)
     suggest_hypotheses(report, **args, share_excerpts=True)
     assert all("excerpt" in item for item in payloads[-1]["targets"])
     with pytest.raises(ScienceError):

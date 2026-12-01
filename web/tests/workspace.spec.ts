@@ -173,6 +173,7 @@ test("local registration, synthetic baseline, evidence, paired experiment and re
 test("keyboard navigation and empty workspace on a narrow display", async ({
   page,
   agent,
+  browserName,
 }) => {
   await page.setViewportSize({ width: 480, height: 780 });
   await page.goto(
@@ -182,13 +183,21 @@ test("keyboard navigation and empty workspace on a narrow display", async ({
     page.getByRole("heading", { name: "Workspace setup" }),
   ).toBeVisible();
   expect(new URL(page.url()).hash).not.toContain("token");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
   await expect(
     page.getByRole("link", { name: "Skip to content" }),
   ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
-  await page.getByRole("button", { name: "Open navigation" }).click();
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  await menu.click();
+  await expect(
+    page.getByRole("button", { name: "Close navigation" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(menu).toBeFocused();
+  await menu.click();
   await page.getByRole("link", { name: "Runs", exact: true }).click();
   await expect(page.getByText("No baseline runs yet")).toBeVisible();
   await page.getByRole("button", { name: "Run baseline" }).click();
@@ -391,11 +400,17 @@ test("model discovery shows incompatible local weights before any benchmark", as
       join(folder, "local-test.gguf"),
       "synthetic discovery input",
     );
+    await page.route("**/api/v1/local-models/search", async (route) => {
+      if (route.request().postDataJSON().folder) return route.continue();
+      await route.fulfill({
+        json: { items: [], searched: [], truncated: false },
+      });
+    });
     await page.goto(
       agent.url + "/#token=" + encodeURIComponent(await agent.token()),
     );
     await expect(
-      page.getByRole("button", { name: "Find local models" }),
+      page.getByRole("button", { name: "Rescan models" }),
     ).toBeVisible();
     await expect(page.getByLabel("Git revision")).toBeHidden();
     expect(
@@ -405,18 +420,58 @@ test("model discovery shows incompatible local weights before any benchmark", as
     ).toBe("dark");
     await page.getByText("Search a specific folder", { exact: true }).click();
     await page.getByLabel("Model search folder").fill(folder);
-    await page.getByRole("button", { name: "Find local models" }).click();
+    await page.getByRole("button", { name: "Search folder" }).click();
     const models = page.getByRole("combobox", { name: "Model", exact: true });
+    await expect(
+      models.locator("option").filter({ hasText: "local-test" }),
+    ).toBeAttached();
+    await expect(models).toHaveValue("");
+    await models.selectOption({ label: "local-test" });
     await expect(models).toHaveValue(/local-test\.gguf$/);
     await expect(
       page.getByText(/GGUF requires a different inference engine/),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Find optimizations" }),
+      page.getByRole("button", { name: "Measure model" }),
+    ).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "Investigate performance" }),
     ).toBeDisabled();
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+test("the first-screen demo leaves the real workspace unchanged", async ({
+  page,
+  agent,
+}) => {
+  let fixtureWrites = 0;
+  await page.route("**/api/v1/fixture", (route) => {
+    fixtureWrites += 1;
+    return route.abort();
+  });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const demo = page.getByRole("button", { name: "Try the demo" });
+  await demo.click();
+  const dialog = page.getByRole("dialog", { name: "Demo comparison" });
+  await expect(dialog).toContainText("Validated improvement in the fixture");
+  await expect(
+    dialog.getByRole("table", { name: "Synthetic paired measurements" }),
+  ).toContainText("35.84 tok/s");
+  await dialog.getByText("Conditions and guardrails", { exact: true }).click();
+  await expect(dialog).toContainText("2,048 to 512 tokens");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(fixtureWrites).toBe(0);
+  expect(
+    await page.evaluate(
+      async () => (await (await fetch("/api/v1/state")).json()).fixture,
+    ),
+  ).toBe(false);
 });
 
 test("theme settings apply distinct palettes and restore the selected theme", async ({
@@ -550,10 +605,149 @@ test("baseline progress distinguishes a queued job from a confirmed model load",
   ).toBeVisible();
 });
 
+test("analyzing a saved measurement opens the new investigation", async ({
+  page,
+  agent,
+}) => {
+  const measurement = {
+    id: "local-measurement",
+    name: "Example model",
+    status: "completed",
+    measure_only: true,
+    model_path: "/tmp/example-model",
+    engine_id: "engine",
+    run_id: "saved-baseline",
+  };
+  const research = {
+    ...measurement,
+    id: "reused-measurement-research",
+    status: "analyzing",
+    measure_only: false,
+    research: { objective: "decode_tps" },
+    research_progress: {
+      phase: "source_review",
+      label: "Reviewing the saved measurement.",
+    },
+  };
+  const investigations = [measurement];
+  await page.route("**/api/v1/state", async (route) => {
+    await route.fulfill({
+      json: {
+        fixture: false,
+        engines: [{ id: "engine", kind: "mlxl3", snapshot: {} }],
+        models: [],
+        workloads: [],
+        runs: [
+          {
+            id: "saved-baseline",
+            engine_id: "engine",
+            status: "completed",
+            metrics: { decode_tps: 29 },
+          },
+        ],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: {},
+        investigations,
+        jobs: [],
+      },
+    });
+  });
+  await page.route("**/local-measurement/research/reuse", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    investigations.unshift(research);
+    await route.fulfill({ json: research });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("link", { name: "Example model" }).click();
+  await page.getByRole("button", { name: "Analyze this measurement" }).click();
+  await expect(page).toHaveURL(/#setup\/reused-measurement-research$/);
+  await expect(
+    page.getByText("Reviewing the saved measurement."),
+  ).toBeVisible();
+});
+
 test("research shows confirmed stage counts and saves a partial report on request", async ({
   page,
   agent,
 }) => {
+  const experimentBrief =
+    "# Compare verifier dispatch\n\nBaseline and validation.";
+  let imported = false;
+  let guidedState = "idle";
+  const reference = { id: "reference", name: "MLXL3", commit: "a".repeat(40) };
+  const variant = {
+    id: "variant",
+    name: "Grouped verifier",
+    commit: "b".repeat(40),
+  };
+  const comparison = {
+    id: "recorded-comparison",
+    artifact_ids: ["recorded-evidence"],
+    raw_artifact_id: "raw-imported-evidence",
+    sample_provenance: { hashes_verified: 1, hashes_reported: 32 },
+    comparison_conditions: { power: "AC Power", model_state: "resident" },
+    token_evidence: "Ordered token IDs",
+    decision: {
+      verdict: "trade-off",
+      metric: "decode_tps",
+      phase: "confirmation",
+      plan: {
+        min_pairs: 8,
+        minimum_effect_pct: 5,
+        max_ttft_increase_pct: 3,
+        max_memory_increase_pct: 2,
+      },
+      cases: [
+        {
+          case: "primary",
+          valid_pairs: 8,
+          quality: "passed",
+          unit: "tok/s",
+          objective: {
+            baseline: 52.12,
+            candidate: 56,
+            effect_pct: 7.44,
+            interval_pct: [4, 9.5],
+          },
+          guards: {
+            ttft_ms: {
+              unit: "ms",
+              samples: { baseline: 400, candidate: 430, effect_pct: 7.5 },
+            },
+            peak_memory_bytes: {
+              unit: "bytes",
+              samples: { baseline: 1048576, candidate: 1048576, effect_pct: 0 },
+            },
+          },
+        },
+        {
+          case: "held_out",
+          held_out: true,
+          valid_pairs: 2,
+          quality: "passed",
+          unit: "tok/s",
+          objective: { baseline: 51, candidate: 54, effect_pct: 5.88 },
+        },
+      ],
+    },
+  };
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value: string) => {
+          if (sessionStorage.getItem("reject-brief")) throw new Error("Denied");
+          sessionStorage.setItem("copied-brief", value);
+        },
+      },
+    });
+  });
   const investigation = {
     id: "research-progress",
     name: "Example model",
@@ -576,6 +770,57 @@ test("research shows confirmed stage counts and saves a partial report on reques
         why: "The baseline executed 18 speculative blocks.",
         how_to_test: "Re-run the same prompt and compare exact output tokens.",
         observed: ["18 speculative blocks executed."],
+        experiment_brief: experimentBrief,
+        proposal_evidence: {
+          measurement: "Generation measured",
+          attribution: "Operation and cost to verify",
+          profile_available: true,
+        },
+        capture_plan: {
+          title: "Measure the proposed operation",
+          finding: "The proposed call still needs its own timing.",
+          instruction:
+            "Replay the saved request and record the caller, call count and total wall time.",
+          operation: "verify_tokens_exact",
+        },
+        baseline_id: "run-verified",
+        benchmark_details_version: 2,
+        baseline_metrics: [
+          { label: "Decode throughput", value: 52.12, unit: "tok/s" },
+        ],
+        prior_benchmarks: [
+          {
+            id: "historical-inkling",
+            kind: "registry",
+            title: "Pack Q, R and gate",
+            outcome: "inconclusive",
+            condition: "Inkling · different conditions",
+            metric: "Decode throughput",
+            unit: "tok/s",
+            conditions: [
+              { label: "Prompt tokens", current: "30", recorded: "41" },
+              {
+                label: "Model loading",
+                current: "Fresh process",
+                recorded: "resident",
+              },
+              {
+                label: "Power",
+                current: "AC Power",
+                recorded: "Battery Power",
+              },
+            ],
+            measurements: [
+              {
+                prompt_tokens: 41,
+                pairs: 8,
+                control_tps: 28.44,
+                candidate_tps: 28.5,
+                median_paired_change_pct: -1.17,
+              },
+            ],
+          },
+        ],
         coverage: {
           source_files: 14,
           mechanisms_compared: 2,
@@ -633,6 +878,74 @@ test("research shows confirmed stage counts and saves a partial report on reques
       });
     },
   );
+  await page.route(
+    "**/investigations/research-progress/verification",
+    async (route) => {
+      if (route.request().method() === "POST") {
+        expect(route.request().postDataJSON()).toEqual({
+          version: 1,
+          evidence: "sample",
+        });
+        imported = true;
+        await route.fulfill({ json: comparison });
+      } else {
+        await route.fulfill({
+          json: { available: true, comparison: imported ? comparison : null },
+        });
+      }
+    },
+  );
+  await page.route(
+    "**/investigations/research-progress/verification/guided",
+    async (route) => {
+      if (route.request().method() === "POST") {
+        expect(route.request().postDataJSON()).toEqual({
+          candidate_engine_id: variant.id,
+        });
+        guidedState = "running";
+      }
+      await route.fulfill({
+        json: {
+          available: true,
+          reference,
+          candidates: [variant],
+          comparison:
+            guidedState === "completed"
+              ? {
+                  ...comparison,
+                  id: "guided-comparison",
+                  candidate: variant,
+                  artifact_ids: ["raw-local-evidence"],
+                  raw_artifact_id: "raw-local-evidence",
+                  sample_provenance: {
+                    hashes_verified: 32,
+                    hashes_reported: 0,
+                  },
+                }
+              : null,
+          job:
+            guidedState === "idle"
+              ? null
+              : {
+                  id: "guided-job",
+                  state: guidedState,
+                  raw_artifact_id:
+                    guidedState === "cancelled" ? "raw-partial-evidence" : null,
+                  progress: {
+                    completed: 3,
+                    total: 16,
+                    message: "Measuring the candidate",
+                  },
+                },
+        },
+      });
+    },
+  );
+  await page.route("**/jobs/guided-job/cancel", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    guidedState = "cancelled";
+    await route.fulfill({ json: { id: "guided-job", status: "cancelled" } });
+  });
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
@@ -666,14 +979,65 @@ test("research shows confirmed stage counts and saves a partial report on reques
     }),
   ).toBeVisible();
   await expect(page.getByText("Proposed", { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Observed" })).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "How to test" }),
+    page.getByText("Generation measured", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Measure the proposed operation" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("The proposed call still needs its own timing."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Capture CPU profile" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open baseline profiles" }),
+  ).toHaveAttribute("href", /run-verified\/profiles$/);
+  await page.getByText("How to test the change", { exact: true }).click();
+  await expect(
+    page.getByText("Re-run the same prompt and compare exact output tokens."),
+  ).toBeVisible();
+  await page.getByText("Prior benchmarks (1)", { exact: true }).click();
+  const history = page.getByRole("table", {
+    name: "Decode throughput by trial",
+  });
+  await expect(
+    history.getByRole("columnheader", { name: "Baseline median (tok/s)" }),
+  ).toBeVisible();
+  await expect(history.getByRole("cell", { name: "28.44" })).toBeVisible();
+  await expect(history.getByRole("cell", { name: "28.50" })).toBeVisible();
+  await expect(history.getByRole("cell", { name: "-1.17%" })).toBeVisible();
+  await expect(page.getByText("Inconclusive", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Battery Power in the benchmark", { exact: true }),
+  ).toBeHidden();
+  await page.getByText("Measurements and protocol", { exact: true }).click();
+  await expect(
+    page.getByText("Battery Power in the benchmark", { exact: true }),
+  ).toBeVisible();
+  const measured = page.getByRole("region", { name: "Measured baseline" });
+  await expect(measured.getByText("Decode throughput")).toBeVisible();
+  await expect(measured.getByText("52.1 tok/s")).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy experiment brief" });
+  await copy.click();
+  await expect(page.getByText("Experiment brief copied.")).toBeVisible();
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("copied-brief")),
+  ).toBe(experimentBrief);
+  await page.evaluate(() => sessionStorage.setItem("reject-brief", "1"));
+  await copy.click();
+  const manual = page.getByRole("textbox", { name: "Experiment brief" });
+  await expect(manual).toHaveValue(experimentBrief);
+  await expect(manual).toBeFocused();
+
+  const coverage = page.getByRole("region", { name: "Research coverage" });
+  await expect(coverage).toBeHidden();
+  await page.getByText("Evidence and report details", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Observed" })).toBeVisible();
   await expect(
     page.getByText("18 speculative blocks executed.", { exact: true }),
   ).toBeVisible();
-  const coverage = page.getByRole("region", { name: "Research coverage" });
   await expect(coverage.getByText("14 source files")).toBeVisible();
   await expect(coverage.getByText("1 public query")).toBeVisible();
   await coverage
@@ -688,6 +1052,152 @@ test("research shows confirmed stage counts and saves a partial report on reques
   const received = page.waitForEvent("download");
   await download.click();
   expect((await received).suggestedFilename()).toMatch(/-partial\.md$/);
+  await page.getByText("Verify this proposal", { exact: true }).click();
+  await expect(
+    page.getByText("Grouped verifier", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Run paired benchmark" }).click();
+  await expect(
+    page.getByRole("progressbar", { name: "Benchmark pairs completed" }),
+  ).toHaveAttribute("value", "3");
+  await expect(page.getByText("3 of 16 pairs completed")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Cancel benchmark" }).click();
+  await expect(page.getByText("Benchmark cancelled.")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Download partial sample evidence" }),
+  ).toHaveAttribute("href", /\/artifacts\/raw-partial-evidence$/);
+  await page.getByText("Import external comparison", { exact: true }).click();
+  await page.getByLabel("Comparison JSON").setInputFiles({
+    name: "comparison.json",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"version":1,"evidence":"sample"}'),
+  });
+  await page.getByRole("button", { name: "Import comparison" }).click();
+  await expect(
+    page.getByText("Imported comparison", { exact: true }),
+  ).toBeVisible();
+  const paired = page.getByRole("table", { name: "Primary paired comparison" });
+  await expect(paired).toContainText("+7.44%");
+  await expect(paired).toContainText("+4.00% to +9.50%");
+  await expect(paired).toContainText("430 ms");
+  await expect(
+    page.getByText("8 valid pairs · 8 required · Output parity passed"),
+  ).toBeVisible();
+  await expect(
+    page.getByText("2 valid pairs · 8 required · Output parity passed"),
+  ).toBeVisible();
+  await expect(page.getByText("Minimum objective improvement")).toBeVisible();
+  await expect(
+    page.getByText(/MetalLab verified 1 hash against raw samples/),
+  ).toContainText("31 hashes were supplied as reported digests.");
+  await page.getByText("Decision and sample evidence", { exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Download raw sample evidence" }),
+  ).toHaveAttribute("href", /\/artifacts\/raw-imported-evidence$/);
+  await expect(
+    page.getByRole("link", { name: "Download imported evidence" }),
+  ).toHaveAttribute("href", /\/artifacts\/recorded-evidence$/);
+  await page.reload();
+  await expect(paired).toBeVisible();
+  await page.getByRole("button", { name: "Run paired benchmark" }).click();
+  await expect(page.getByText("3 of 16 pairs completed")).toBeVisible();
+  guidedState = "completed";
+  await expect(
+    page.getByRole("heading", { name: "Paired benchmark result" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("MetalLab verified 32 hashes against raw samples."),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 780 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("discovers models once and remembers a compatible selection", async ({
+  page,
+  agent,
+}) => {
+  const models = [
+    {
+      path: "/local/incompatible",
+      name: "Incompatible",
+      kind: "unsupported",
+      ready: false,
+    },
+    {
+      path: "/local/first",
+      name: "First checkpoint",
+      kind: "mlxl3",
+      ready: true,
+    },
+    {
+      path: "/local/second",
+      name: "Second checkpoint",
+      kind: "mlxl3",
+      ready: true,
+    },
+  ];
+  await page.route("**/api/v1/state", (route) =>
+    route.fulfill({
+      json: {
+        fixture: false,
+        engines: [],
+        investigations: [],
+        jobs: [],
+        models: [],
+        workloads: [],
+        runs: [],
+        experiments: [],
+        sessions: [],
+        hypotheses: [],
+        profiles: [],
+        artifacts: [],
+        capabilities: {},
+        settings: { workspace: "/private/discovery" },
+      },
+    }),
+  );
+  let scans = 0;
+  let launches = 0;
+  await page.route("**/api/v1/local-models/search", (route) => {
+    scans += 1;
+    expect(route.request().postDataJSON()).toEqual({});
+    return route.fulfill({
+      json: { items: models, searched: ["/local"], truncated: false },
+    });
+  });
+  await page.route("**/api/v1/research-profiles?*", (route) =>
+    route.fulfill({
+      json: {
+        desktop: { available: false },
+        source: { status: "matched", selection: "a".repeat(64) },
+      },
+    }),
+  );
+  await page.route("**/api/v1/investigations", (route) => {
+    launches += 1;
+    return route.abort();
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  const picker = page.getByRole("combobox", { name: "Model", exact: true });
+  await expect(picker).toHaveValue(models[1].path);
+  expect(scans).toBe(1);
+  await picker.selectOption(models[2].path);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await page.getByRole("link", { name: "Setup", exact: true }).click();
+  await expect(picker).toHaveValue(models[2].path);
+  expect(scans).toBe(1);
+  await page.reload();
+  await expect(picker).toHaveValue(models[2].path);
+  expect(scans).toBe(2);
+  expect(launches).toBe(0);
 });
 
 test("matches the engine source automatically before research", async ({
@@ -765,28 +1275,40 @@ test("matches the engine source automatically before research", async ({
   const launcher = page.getByRole("region", { name: "Optimization agent" });
   const source = launcher.getByRole("region", { name: "Engine source" });
   await expect(source.getByText(/MLXL3 source connected/)).toBeVisible();
-  await expect(
-    launcher.getByRole("checkbox", {
-      name: "Search public papers and upstream code",
-    }),
-  ).not.toBeChecked();
+  const advanced = launcher.getByText("Advanced options", { exact: true });
+  const publicSearch = launcher.getByRole("checkbox", {
+    name: "Search public papers and upstream code",
+  });
+  await expect(publicSearch).toBeHidden();
   await expect(
     launcher.getByRole("button", { name: "Choose source manually" }),
   ).toBeHidden();
   await expect(
     launcher.getByText("/local/engine", { exact: true }),
   ).toBeHidden();
-  await launcher.getByRole("button", { name: "Find optimizations" }).click();
+  await advanced.click();
+  await expect(publicSearch).toBeVisible();
+  await expect(publicSearch).not.toBeChecked();
+  await expect(
+    launcher.getByRole("button", { name: "Measure model" }),
+  ).toBeEnabled();
+  await launcher
+    .getByLabel("Optimization objective")
+    .selectOption("prefill_tps");
+  await advanced.click();
+  await launcher
+    .getByRole("button", { name: "Investigate performance" })
+    .click();
   await expect(page).toHaveURL(/#setup\/automatic$/);
   expect(launch).toMatchObject({
     model_path: model.path,
     engine_selection: selection,
-    research: { public_research: false },
+    research: { public_research: false, objective: "prefill_tps" },
   });
   expect(launch).not.toHaveProperty("engine_id");
 });
 
-test("uses the manual source from Configuration when discovery cannot match a checkout", async ({
+test("offers direct manual source recovery when discovery cannot match a checkout", async ({
   page,
   agent,
 }) => {
@@ -880,6 +1402,7 @@ test("uses the manual source from Configuration when discovery cannot match a ch
           adapter: "mlxl3",
           name: profileEngine ? "Local engine" : "MLXL3 Desktop",
           path: profileEngine ? "/local/engine" : null,
+          executable: profileEngine ? "/local/bin/optimized" : engine.runtime,
           revision: (profileEngine ? "b" : "a").repeat(40),
           engine_id: profileEngine,
           reason: profileEngine ? "" : "No matching local checkout was found.",
@@ -893,8 +1416,8 @@ test("uses the manual source from Configuration when discovery cannot match a ch
     launch = route.request().postDataJSON();
     const queued = {
       ...investigation,
-      id: "new-run",
-      status: "queued",
+      id: launch.measure_only ? "measure-only" : "new-run",
+      status: launch.measure_only ? "completed" : "queued",
       engine_id: launch.engine_id,
     };
     runs.unshift(queued);
@@ -910,19 +1433,31 @@ test("uses the manual source from Configuration when discovery cannot match a ch
     name: "Model",
     exact: true,
   });
-  await configuration
-    .getByRole("button", { name: "Find local models" })
-    .click();
-  await models.selectOption(model.path);
+  await expect(models).toHaveValue(model.path);
   const launcher = page.getByRole("region", { name: "Optimization agent" });
   const manual = launcher.getByRole("button", {
     name: "Choose source manually",
   });
   await expect(
-    launcher.getByRole("button", { name: "Find optimizations" }),
+    launcher.getByRole("button", { name: "Investigate performance" }),
   ).toBeDisabled();
-  await expect(manual).toBeHidden();
-  await launcher.getByText("Configuration", { exact: true }).click();
+  const measure = launcher.getByRole("button", { name: "Measure model" });
+  await expect(measure).toBeEnabled();
+  await launcher
+    .getByRole("combobox", { name: "Workload" })
+    .selectOption("long");
+  await expect(
+    launcher.getByText(/Controlled baseline · up to 128 output tokens/),
+  ).toBeVisible();
+  await measure.click();
+  await expect(page).toHaveURL(/#setup\/measure-only$/);
+  expect(launch).toEqual({
+    model_path: model.path,
+    measure_only: true,
+    workload_preset: "long",
+  });
+  await page.getByRole("link", { name: "New investigation" }).click();
+  await expect(manual).toBeVisible();
   await manual.click();
   const connection = page.getByRole("dialog", { name: "Engine repository" });
   await connection
@@ -938,7 +1473,7 @@ test("uses the manual source from Configuration when discovery cannot match a ch
   await connection.getByRole("button", { name: "Save connection" }).click();
   await expect(connection).toBeHidden();
   await expect(
-    configuration.getByRole("button", { name: "Find optimizations" }),
+    configuration.getByRole("button", { name: "Investigate performance" }),
   ).toBeEnabled();
 
   engines.unshift({
@@ -948,10 +1483,7 @@ test("uses the manual source from Configuration when discovery cannot match a ch
     runtime: "/local/bin/another",
   });
   await page.reload();
-  await configuration
-    .getByRole("button", { name: "Find local models" })
-    .click();
-  await models.selectOption(model.path);
+  await expect(models).toHaveValue(model.path);
   const source = launcher.getByRole("region", { name: "Engine source" });
   await expect(source.getByText(/MLXL3 source connected/)).toBeVisible();
   await expect(manual).toBeHidden();
@@ -963,7 +1495,7 @@ test("uses the manual source from Configuration when discovery cannot match a ch
   const checkout = launcher.getByText("/local/engine", { exact: true });
   await expect(executable).toBeHidden();
   await expect(checkout).toBeHidden();
-  await launcher.getByText("Configuration", { exact: true }).click();
+  await launcher.getByText("Advanced options", { exact: true }).click();
   await expect(
     launcher.getByRole("button", { name: "Use automatic source" }),
   ).toBeVisible();
@@ -974,8 +1506,10 @@ test("uses the manual source from Configuration when discovery cannot match a ch
   await profile.selectOption("auto");
   await expect(executable).toBeVisible();
   await expect(checkout).toBeVisible();
-  await launcher.getByText("Configuration", { exact: true }).click();
-  await launcher.getByRole("button", { name: "Find optimizations" }).click();
+  await launcher.getByText("Advanced options", { exact: true }).click();
+  await launcher
+    .getByRole("button", { name: "Investigate performance" })
+    .click();
   await expect(page).toHaveURL(/#setup\/new-run$/);
   expect(launch).toMatchObject({
     model_path: model.path,
@@ -987,4 +1521,158 @@ test("uses the manual source from Configuration when discovery cannot match a ch
   });
   expect(launch.research).not.toHaveProperty("profile");
   expect(launch).not.toHaveProperty("engine_selection");
+});
+
+test("run history filters, compares recorded measurements and repeats a selected baseline", async ({
+  page,
+  agent,
+}) => {
+  const workload = {
+    id: "short",
+    name: "Short prompt",
+    prompt: "Explain a cache.",
+    seed: 0,
+    max_tokens: 32,
+  };
+  const checkpoint = {
+    id: "checkpoint",
+    name: "Test checkpoint",
+    fingerprint: "checkpoint-fp",
+  };
+  const alternate = {
+    id: "alternate",
+    name: "Other checkpoint",
+    fingerprint: "alternate-fp",
+  };
+  const engineA = {
+    id: "rev-a",
+    name: "Engine A",
+    commit: "a".repeat(40),
+    kind: "mlxl3",
+  };
+  const engineB = {
+    id: "rev-b",
+    name: "Engine B",
+    commit: "b".repeat(40),
+    kind: "mlxl3",
+  };
+  const cases = [
+    {
+      id: "baseline-a",
+      model: checkpoint,
+      engine: engineA,
+      decode: 40,
+      condition: "fresh process and model per trial; OS caches uncontrolled",
+    },
+    {
+      id: "baseline-b",
+      model: checkpoint,
+      engine: engineB,
+      decode: 36,
+      condition: "Resident model",
+    },
+    {
+      id: "baseline-other",
+      model: alternate,
+      engine: engineA,
+      decode: 64,
+      condition: "Resident model",
+    },
+  ];
+  const runs = cases.map(({ id, model, engine, decode, condition }, index) => ({
+    id,
+    created_at: `2026-01-0${index + 1}T10:00:00Z`,
+    status: "completed",
+    engine_id: engine.id,
+    model_id: model.id,
+    workload_id: workload.id,
+    metrics: { decode_tps: decode, ttft_ms: 90 },
+    manifest: { engine, model, workload, condition },
+    samples: [{ prompt_tokens: 17 }],
+  }));
+  const repeated = { ...runs[0], id: "baseline-repeat", status: "queued" };
+  const state = {
+    fixture: false,
+    engines: [engineA, engineB],
+    models: [checkpoint, alternate],
+    workloads: [workload],
+    investigations: [],
+    experiments: [
+      {
+        id: "comparison-b",
+        run_id: "baseline-b",
+        plan: { objective: "decode_tps" },
+        decision: { verdict: "regression" },
+      },
+    ],
+    jobs: [],
+    runs,
+    profiles: [],
+    artifacts: [],
+    hypotheses: [],
+    sessions: [],
+    capabilities: {},
+    settings: {},
+  };
+  let repeatedPath = "";
+  await page.route("**/api/v1/state", (route) =>
+    route.fulfill({ json: state }),
+  );
+  await page.route("**/api/v1/runs/*", (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-1);
+    return route.fulfill({ json: runs.find((row) => row.id === id) });
+  });
+  await page.route("**/api/v1/baselines/*/repeat", (route) => {
+    repeatedPath = new URL(route.request().url()).pathname;
+    expect(route.request().postDataJSON()).toEqual({});
+    runs.unshift(repeated);
+    return route.fulfill({ json: { run_id: repeated.id } });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("link", { name: "Runs", exact: true }).click();
+  const history = page.getByRole("table", { name: "Run history" });
+  const filters = page.getByRole("group", { name: "Filter run history" });
+  await expect(history.getByRole("row")).toHaveCount(4);
+  await filters.getByLabel("Model").selectOption("checkpoint-fp");
+  await expect(history.getByRole("row")).toHaveCount(3);
+  await filters.getByLabel("Revision").selectOption(engineB.commit);
+  await filters.getByLabel("Objective").selectOption("decode_tps");
+  await filters.getByLabel("Verdict").selectOption("regression");
+  await expect(history.getByRole("row")).toHaveCount(2);
+  await expect(history.getByRole("row").nth(1)).toContainText("bbbbbbbbbb");
+  for (const label of ["Revision", "Objective", "Verdict"])
+    await filters.getByLabel(label).selectOption("");
+  await history
+    .getByRole("row")
+    .filter({ hasText: "aaaaaaaaaa" })
+    .getByRole("checkbox")
+    .check();
+  await history
+    .getByRole("row")
+    .filter({ hasText: "bbbbbbbbbb" })
+    .getByRole("checkbox")
+    .check();
+  const comparison = page.getByRole("table", { name: "Baseline comparison" });
+  await expect(
+    comparison.getByRole("row").filter({ hasText: "Decode throughput" }),
+  ).toContainText("-10%");
+  await expect(comparison).toContainText("Fresh model process");
+  await expect(comparison).toContainText("17");
+  await expect(page.getByText(/different startup conditions/)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 780 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await history
+    .getByRole("row")
+    .filter({ hasText: "aaaaaaaaaa" })
+    .getByRole("link", { name: "Short prompt" })
+    .click();
+  await page.getByRole("button", { name: "Repeat baseline" }).click();
+  await expect(page).toHaveURL(/#runs\/baseline-repeat$/);
+  expect(repeatedPath).toBe("/api/v1/baselines/baseline-a/repeat");
 });

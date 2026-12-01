@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .investigations import research_progress
+from .science.optimization_registry import workspace_experiments
 from .science.research_review import repeatability, review_literature
 from .science.result_summary import summarize_result
 from .store import Problem, digest, now
@@ -86,6 +87,36 @@ def markdown(report):
             _text(result["how_to_test"]),
             "",
         ]
+    if capture := result.get("capture_plan"):
+        headings += [
+            "### " + _text(capture["title"]),
+            "",
+            _text(capture["finding"]),
+            "",
+            _text(capture["instruction"]),
+            "",
+        ]
+    if leads := analysis.get("research_leads"):
+        headings += [
+            "## External research candidates",
+            "",
+            "These proposed experiments were reviewed against primary sources and the recorded MLXL3 revision. Performance transfers require a local comparison.",
+        ]
+        for lead in leads:
+            headings += [
+                "",
+                f"### {_text(lead['title'])}",
+                "",
+                f"- **Priority** · {_text(lead['priority'])} · {_text(lead['objective'])}",
+                f"- **MLXL3** · {_text(lead['local_evidence'])} Audit revision `{_text(lead['audit_commit'])}`.",
+                f"- **Change to test** · {_text(lead['experiment'])}",
+                f"- **Pass criteria** · {_text(lead['validation'])}",
+                f"- **Scope** · {_text(lead['scope'])}",
+            ]
+            for source in lead["sources"]:
+                if link := _url(source.get("url")):
+                    headings.append(f"- {_text(source['note'])} [{_text(source['title'])}](<{link}>)")
+        headings.append("")
     headings += [
         "## Engine and workload",
         "",
@@ -166,6 +197,48 @@ def markdown(report):
             values = diagnosis if isinstance(diagnosis, list) else [diagnosis]
             for entry in values:
                 headings.append(f"- {_value(entry)}")
+    if registry := analysis.get("optimization_registry"):
+        headings += ["", "## Benchmarked optimization candidates", ""]
+        headings.append(
+            f"Read from `{_text(registry['source'])}` using schema version {_text(registry['schema_version'])}."
+        )
+        for trial in registry["entries"]:
+            comparison = trial["scope_comparison"]
+            headings += [
+                "",
+                f"### {_text(trial['title'])}",
+                "",
+                f"- Trial `{_text(trial['id'])}` · **{_text(trial['outcome'])}**",
+                f"- Tested on {_text(trial['scope']['model'])} · {_text(trial['scope']['chip'])} · `{_text(trial['evidence']['base_commit'])}`",
+                f"- {_text(trial['intervention'])}",
+                f"- {_text(trial['summary'])}",
+                f"- {_text(trial['workload']['activation'])}",
+                f"- {_text(trial['evidence']['quality'])}",
+                f"- Compared with this investigation, {_text(comparison['status'])}.",
+            ]
+            for key, pair in comparison["differences"].items():
+                headings.append(
+                    f"  - Current {_text(key)} is {_value(pair['observed'])}. The trial used {_value(pair['tested'])}."
+                )
+            if comparison["unverified"]:
+                headings.append(
+                    "  - Missing observations for " + _text(", ".join(comparison["unverified"])) + "."
+                )
+            headings.append(f"- **Before reuse** · {_text(trial['validation'])}")
+        if not registry["entries"]:
+            headings.append("No registered trial matches this engine adapter and model architecture.")
+    if workspace_benchmarks := analysis.get("workspace_benchmarks"):
+        headings += ["", "## Saved workspace benchmarks", ""]
+        for trial in workspace_benchmarks:
+            headings.append(
+                f"- `{_text(trial['id'])}` · {_text(trial['title'])} · {_text(trial['outcome'])}"
+                f" · {_text(trial['phase'])} · {_text(trial['condition'])} · quality {_text(trial['quality'])}"
+            )
+            for case in trial["cases"]:
+                headings.append(
+                    f"  - {_text(case['case'])} · {_text(trial['objective'])} · "
+                    f"{case['effect_pct']:+.2f}% median paired effect over {case['pairs']} pairs."
+                )
     headings += ["", "## Existing optimizations", ""]
     inventory = analysis.get("inventory") or []
     for row in inventory:
@@ -232,6 +305,7 @@ def markdown(report):
             ("guardrails", "Guardrails"),
             ("evidence_ids", "Evidence"),
             ("source_ids", "Public source IDs"),
+            ("registry_ids", "Related benchmark trials"),
         ):
             if row.get(name):
                 headings.append(f"- **{caption}**: {_value(row[name])}")
@@ -307,12 +381,10 @@ def execute(lab, item, run, engine, model, workload, check):
             record = store.get(db, sample["artifact_id"], "artifacts")
             measurement = json.loads(store.artifact_bytes(record))
         runtime_evidence = store.items(db, "evidence", run_id=run["id"]) if run else []
-        history = []
         recent_runs = []
         if run:
             recent_runs = store.items(db, "runs", model_id=model["id"], engine_id=engine["id"])[:30]
-            for old in recent_runs:
-                history.extend(store.items(db, "experiments", run_id=old["id"])[:10])
+        history = workspace_experiments(store, db, model, engine, run)
         saved = (
             store.get(db, item["research_checkpoint_id"], "research_checkpoints")
             if item.get("research_checkpoint_id")
@@ -336,6 +408,9 @@ def execute(lab, item, run, engine, model, workload, check):
         "goal": options.get("goal"),
         "artifact_sha256": sample.get("artifact_sha256"),
         "architecture": model.get("architecture"),
+        "model_fingerprint": model.get("fingerprint"),
+        "chip": hardware.get("chip"),
+        "memory_gib": hardware["memory_bytes"] / 1024**3 if hardware.get("memory_bytes") else None,
         "prompt_tokens": sample.get("prompt_tokens"),
     }
 

@@ -13,7 +13,7 @@ license = "Apache-2.0"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic>=2.10,<3"]
 
 [project.urls]
-Repository = "https://github.com/HENK0O/metallab"
+Repository = "https://github.com/HENK0O/MetalLab"
 
 [project.scripts]
 metallab = "metallab.cli:main"

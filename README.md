@@ -6,7 +6,7 @@ MetalLab is a local investigation workspace for maintainers of Apple Silicon inf
 
 ## Install MetalLab
 
-**[Download MetalLab v0.1.0a2 (.whl)](https://github.com/HENK0O/metallab/releases/download/v0.1.0a2/metallab-0.1.0a2-py3-none-any.whl)**
+**[Download MetalLab v0.1.0a2 (.whl)](https://github.com/HENK0O/MetalLab/releases/download/v0.1.0a2/metallab-0.1.0a2-py3-none-any.whl)**
 
 You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
 
@@ -22,8 +22,8 @@ MetalLab opens the local workspace in your browser. **Setup** looks for compatib
 From a clean checkout, use Python 3.11 or later, uv, Git and Node 22.12 or later. The development build was verified with Python 3.12, Node 24 and npm 11. Initial dependency installation requires network access.
 
 ```sh
-git clone https://github.com/HENK0O/metallab.git
-cd metallab
+git clone https://github.com/HENK0O/MetalLab.git
+cd MetalLab
 uv sync --locked
 npm --prefix web ci
 npm --prefix web run build

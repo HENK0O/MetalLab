@@ -3,7 +3,6 @@ import { ChevronRight, Download } from "lucide-react";
 import { ActionForm, Tag } from "./components";
 import {
   apiRoot,
-  link,
   list,
   number,
   object,
@@ -21,15 +20,52 @@ type VerificationState = {
   comparison?: Entry | null;
 };
 
-type Engine = { id: string; name: string; commit: string };
+type BuildChanges = {
+  paths: string[];
+  total: number;
+  proposal_path: string | null;
+  touches_proposal: boolean | null;
+};
+
+type Engine = { id: string; name: string; commit?: string | null };
+type RegisteredBuild = Engine & {
+  compatible: boolean;
+  reasons: string[];
+  changes?: BuildChanges | null;
+};
+
+type Mode = "check" | "confirmation";
+type Setting = { key: "mtp_depth"; value: number };
+type Target = { candidate_engine_id: string } | { setting: Setting };
+type Cost = { loads: number; seconds: number | null };
+type Estimate = { full: Cost; check: Cost; based_on?: string | null };
+type QuickCheck = {
+  state: "passed" | "failed" | "unverified";
+  message: string;
+  candidate: Engine;
+  cases?: { case: "primary" | "held-out"; state: QuickCheck["state"] }[];
+  setting?: Setting | null;
+  raw_artifact_id?: string | null;
+};
+type StartBenchmark = (
+  target: Target,
+  mode: Mode,
+  key: string,
+) => Promise<void>;
 
 type GuidedState = VerificationState & {
   reference?: Engine | null;
   candidates?: Engine[];
+  builds?: RegisteredBuild[];
+  estimate?: Estimate | null;
+  check?: QuickCheck | null;
+  settings?: { key: Setting["key"]; current: number; values: number[] } | null;
   job?: {
     id: string;
     state: string;
     candidate?: Engine;
+    mode?: Mode;
+    setting?: Setting | null;
     cancel_requested?: boolean;
     progress?: { completed?: number; total?: number; message?: string };
     error?: string | null;
@@ -44,6 +80,407 @@ const metricLabels: Record<string, string> = {
   ttft_ms: "Time to first token",
   peak_memory_bytes: "Peak allocator memory",
 };
+
+function EngineLabel({ engine }: { engine: Engine }) {
+  return (
+    <>
+      <strong>{engine.name}</strong>
+      {engine.commit && (
+        <>
+          {" "}
+          · <code>{engine.commit.slice(0, 12)}</code>
+        </>
+      )}
+    </>
+  );
+}
+
+function DownloadEvidence({
+  artifact,
+  label,
+}: {
+  artifact: string;
+  label: string;
+}) {
+  return (
+    <a
+      href={apiRoot + "/artifacts/" + encodeURIComponent(artifact)}
+      className="text-action"
+      download
+    >
+      <Download size={14} aria-hidden /> {label}
+    </a>
+  );
+}
+
+function ChangedFiles({ changes }: { changes: BuildChanges }) {
+  const {
+    paths,
+    total,
+    proposal_path: proposal,
+    touches_proposal: touches,
+  } = changes;
+  return (
+    <>
+      {proposal && (
+        <p className="note">
+          Proposed file <code>{proposal}</code>{" "}
+          {touches === null
+            ? "could not be checked in this diff."
+            : touches
+              ? "is included in this diff."
+              : "is absent from this diff."}
+        </p>
+      )}
+      {total > 0 ? (
+        <details className="plan-options verification-changes">
+          <summary>
+            {total} changed {total === 1 ? "file" : "files"}
+          </summary>
+          <ul>
+            {paths.map((path) => (
+              <li key={path}>
+                <code>{path}</code>
+              </li>
+            ))}
+          </ul>
+          {total > paths.length && (
+            <p className="note">
+              Showing {paths.length} of {total} files.
+            </p>
+          )}
+        </details>
+      ) : (
+        <p className="note">The revisions have identical file trees.</p>
+      )}
+    </>
+  );
+}
+
+function RegisteredBuilds({
+  builds,
+  selected,
+  open,
+}: {
+  builds: RegisteredBuild[];
+  selected: string;
+  open: boolean;
+}) {
+  return (
+    <details
+      className="plan-options verification-builds"
+      open={open || builds.every((build) => !build.compatible) || undefined}
+    >
+      <summary>Registered builds ({builds.length})</summary>
+      <ul className="verification-build-list">
+        {builds.map((build) => (
+          <li key={build.id}>
+            <div className="comparison-result-heading">
+              <span>
+                <EngineLabel engine={build} />
+              </span>
+              <Tag value={build.compatible ? "Compatible" : "Incompatible"} />
+            </div>
+            {build.reasons.map((reason) => (
+              <p className="note" key={reason}>
+                {reason}
+              </p>
+            ))}
+            {build.compatible && !build.reasons.length && (
+              <p className="note">Matches the report’s runtime requirements.</p>
+            )}
+            {build.id !== selected &&
+              (build.changes ? (
+                <ChangedFiles changes={build.changes} />
+              ) : (
+                <p className="note">
+                  Changed files are unavailable for these revisions.
+                </p>
+              ))}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function costLabel({ loads, seconds }: Cost) {
+  const elapsed =
+    seconds === null
+      ? "duration unavailable"
+      : seconds < 60
+        ? `about ${Math.max(1, Math.round(seconds))} seconds`
+        : `about ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(seconds / 60)} min`;
+  return `${loads} model loads · ${elapsed}`;
+}
+
+function BenchmarkActions({
+  target,
+  estimate,
+  checked,
+  existingComparison,
+  starting,
+  onStart,
+}: {
+  target: Target | null;
+  estimate?: Estimate | null;
+  checked: boolean;
+  existingComparison?: boolean;
+  starting: boolean;
+  onStart: StartBenchmark;
+}) {
+  function run(mode: Mode) {
+    return async (_: FormData, key: string) => {
+      if (target) await onStart(target, mode, key);
+    };
+  }
+  return (
+    <div className="verification-launch-actions">
+      {estimate?.check && (
+        <ActionForm
+          button="Run quick check"
+          pendingLabel="Starting quick check…"
+          secondary={checked}
+          disabled={!target || starting}
+          onRun={run("check")}
+        >
+          <p>Quick check</p>
+          <p className="note">
+            {costLabel(estimate.check)}. Checks settings and output parity on
+            both prompts.
+          </p>
+        </ActionForm>
+      )}
+      <ActionForm
+        button={
+          existingComparison
+            ? "Run another paired benchmark"
+            : "Run paired benchmark"
+        }
+        pendingLabel="Starting benchmark…"
+        secondary={Boolean(estimate?.check) && !checked}
+        disabled={!target || starting}
+        onRun={run("confirmation")}
+      >
+        {estimate?.full && (
+          <>
+            <p>Full confirmation</p>
+            <p className="note">
+              {costLabel(estimate.full)}. Eight measured pairs per prompt, plus
+              warm-ups.
+            </p>
+          </>
+        )}
+      </ActionForm>
+    </div>
+  );
+}
+
+function BenchmarkLaunch({
+  native,
+  starting,
+  onStart,
+  onRegister,
+}: {
+  native: GuidedState;
+  starting: boolean;
+  onStart: StartBenchmark;
+  onRegister: (data: FormData, key: string) => Promise<string>;
+}) {
+  const [selected, setSelected] = useState(
+    () => native.job?.candidate?.id ?? native.check?.candidate.id ?? "",
+  );
+  const [settingValue, setSettingValue] = useState(() =>
+    String(native.job?.setting?.value ?? native.check?.setting?.value ?? ""),
+  );
+  const [registered, setRegistered] = useState(false);
+  const candidates = native.candidates ?? [];
+  const builds = native.builds ?? [];
+  const check = native.check;
+  const selectedEngine =
+    candidates.length === 1
+      ? candidates[0]
+      : candidates.find(({ id }) => id === selected);
+  const selectedBuild = builds.find(({ id }) => id === selectedEngine?.id);
+  const settings = native.settings;
+  const value = Number(settingValue);
+  const settingTarget = settings?.values.includes(value)
+    ? { setting: { key: settings.key, value } }
+    : null;
+  return (
+    <>
+      {native.reference && (
+        <div className="verification-launch">
+          <p>
+            Reference engine <EngineLabel engine={native.reference} />
+          </p>
+          {candidates.length > 0 && (
+            <>
+              {candidates.length === 1 ? (
+                <p>
+                  Candidate engine <EngineLabel engine={candidates[0]} />
+                </p>
+              ) : (
+                <label>
+                  Candidate engine
+                  <select
+                    value={selectedEngine?.id ?? ""}
+                    onChange={(event) => setSelected(event.target.value)}
+                    disabled={starting}
+                  >
+                    <option value="" disabled>
+                      Choose an engine variant
+                    </option>
+                    {candidates.map((engine) => (
+                      <option key={engine.id} value={engine.id}>
+                        {engine.name}
+                        {engine.commit && ` · ${engine.commit.slice(0, 12)}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedBuild &&
+                (selectedBuild.changes ? (
+                  <ChangedFiles changes={selectedBuild.changes} />
+                ) : (
+                  <p className="note">
+                    Changed files are unavailable for these revisions.
+                  </p>
+                ))}
+              <p className="note">
+                Each execution loads the model in a fresh process. Keep the same
+                power source throughout.
+              </p>
+            </>
+          )}
+        </div>
+      )}
+      {native.reason && <p className="note">{native.reason}</p>}
+      {builds.length > 0 && (
+        <RegisteredBuilds
+          builds={builds}
+          selected={selectedEngine?.id ?? ""}
+          open={registered}
+        />
+      )}
+      {native.reference && (
+        <details className="plan-options">
+          <summary>Register a candidate build</summary>
+          <div className="verification-launch">
+            <p className="note">
+              Build the candidate with the same dependencies as the reference.
+              Enter a local checkout and an executable you trust to run.
+            </p>
+            <ActionForm
+              button="Register MLXL3 build"
+              pendingLabel="Inspecting the build…"
+              success="Build registered. Review its compatibility in Registered builds."
+              disabled={starting}
+              secondary
+              onRun={async (data, key) => {
+                const id = await onRegister(data, key);
+                setSelected(id);
+                setRegistered(true);
+              }}
+            >
+              <label>
+                Local checkout path
+                <input
+                  name="path"
+                  maxLength={4096}
+                  required
+                  placeholder="/path/to/checkout"
+                />
+              </label>
+              <label>
+                Git revision
+                <input
+                  name="revision"
+                  maxLength={200}
+                  required
+                  defaultValue="HEAD"
+                />
+              </label>
+              <label>
+                MLXL3 executable path
+                <input
+                  name="executable"
+                  maxLength={4096}
+                  required
+                  placeholder="/path/to/mlxl3"
+                />
+              </label>
+            </ActionForm>
+          </div>
+        </details>
+      )}
+      {native.estimate?.based_on && (
+        <p className="note">{native.estimate.based_on}</p>
+      )}
+      {native.available && candidates.length > 0 && (
+        <BenchmarkActions
+          key={selectedEngine?.id ?? ""}
+          target={
+            selectedEngine ? { candidate_engine_id: selectedEngine.id } : null
+          }
+          estimate={native.estimate}
+          checked={
+            check?.state === "passed" &&
+            !check.setting &&
+            check.candidate.id === selectedEngine?.id
+          }
+          existingComparison={Boolean(native.comparison)}
+          starting={starting}
+          onStart={onStart}
+        />
+      )}
+      {native.available && settings && settings.values.length > 0 && (
+        <details
+          className="plan-options"
+          open={
+            Boolean(native.job?.setting || native.check?.setting) || undefined
+          }
+        >
+          <summary>Advanced · compare settings on the same build</summary>
+          <div className="verification-launch">
+            <p className="note">
+              Compare MTP depth. The saved reference uses depth{" "}
+              {settings.current}.
+            </p>
+            <label>
+              Candidate MTP depth
+              <select
+                value={settingValue}
+                onChange={(event) => setSettingValue(event.target.value)}
+                disabled={starting}
+              >
+                <option value="" disabled>
+                  Choose a depth
+                </option>
+                {settings.values.map((depth) => (
+                  <option key={depth} value={depth}>
+                    {depth}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <BenchmarkActions
+              key={settingTarget?.setting.value ?? ""}
+              target={settingTarget}
+              estimate={native.estimate}
+              checked={
+                check?.state === "passed" && check.setting?.value === value
+              }
+              starting={starting}
+              onStart={onStart}
+            />
+          </div>
+        </details>
+      )}
+    </>
+  );
+}
 
 function displayMetric(value: unknown, unit: string) {
   const measured = number(value);
@@ -246,13 +683,10 @@ function ComparisonResult({
             </ul>
           )}
           {rawArtifact && (
-            <a
-              href={apiRoot + "/artifacts/" + encodeURIComponent(rawArtifact)}
-              className="text-action"
-              download
-            >
-              <Download size={14} aria-hidden /> Download raw sample evidence
-            </a>
+            <DownloadEvidence
+              artifact={rawArtifact}
+              label="Download raw sample evidence"
+            />
           )}
           {artifacts.map((id) => (
             <a
@@ -288,12 +722,14 @@ export function ReportVerification({
   }>();
   const [guided, setGuided] = useState<{ route: string; value: GuidedState }>();
   const [pollError, setPollError] = useState("");
+  const [starting, setStarting] = useState(false);
   const external =
     verification?.route === route ? verification.value : undefined;
   const native = guided?.route === guidedRoute ? guided.value : undefined;
   const job = native?.job;
   const activeJobId = job && activeStates.has(job.state) ? job.id : undefined;
   const isActive = Boolean(activeJobId);
+  const isCheck = job?.mode === "check";
 
   useEffect(() => {
     if (!hasProposal) return;
@@ -360,10 +796,53 @@ export function ReportVerification({
 
   if (!hasProposal || (!external && !native)) return null;
   const comparison = native?.comparison ?? external?.comparison;
-  const candidates = native?.candidates ?? [];
+  const check = native?.check;
   const onlyExternalResult = Boolean(
     external?.comparison && !native?.comparison && !isActive,
   );
+  async function startBenchmark(target: Target, mode: Mode, key: string) {
+    setStarting(true);
+    try {
+      const value = await submit<GuidedState>(
+        guidedRoute,
+        { ...target, mode },
+        key,
+      );
+      setPollError("");
+      setGuided((previous) =>
+        previous?.route === guidedRoute
+          ? { route: guidedRoute, value }
+          : previous,
+      );
+    } finally {
+      setStarting(false);
+    }
+  }
+  async function registerBuild(data: FormData, key: string) {
+    const body = Object.fromEntries(
+      ["path", "revision", "executable"].map((name) => [
+        name,
+        String(data.get(name) ?? "").trim(),
+      ]),
+    );
+    setStarting(true);
+    try {
+      const engine = await submit<Entry>(
+        "/engines",
+        { adapter: "mlxl3", ...body },
+        key,
+      );
+      const value = await request<GuidedState>(guidedRoute);
+      setGuided((previous) =>
+        previous?.route === guidedRoute
+          ? { route: guidedRoute, value }
+          : previous,
+      );
+      return engine.id;
+    } finally {
+      setStarting(false);
+    }
+  }
   return (
     <details
       className="disclosure report-verification"
@@ -373,7 +852,9 @@ export function ReportVerification({
         <ChevronRight size={14} aria-hidden />
         <span>
           {isActive
-            ? "Paired benchmark running"
+            ? isCheck
+              ? "Quick check running"
+              : "Paired benchmark running"
             : native?.comparison
               ? "Paired benchmark"
               : external?.comparison
@@ -394,18 +875,25 @@ export function ReportVerification({
                 <p className="note">Candidate {job.candidate.name}</p>
               )}
               <p>
-                {job.progress?.message ?? "Preparing the paired benchmark…"}
+                {job.progress?.message ??
+                  (isCheck
+                    ? "Preparing the quick check…"
+                    : "Preparing the paired benchmark…")}
               </p>
               {job.progress?.total !== undefined && job.progress.total > 0 && (
                 <>
                   <progress
-                    aria-label="Benchmark pairs completed"
+                    aria-label={
+                      isCheck
+                        ? "Quick check model loads completed"
+                        : "Benchmark pairs completed"
+                    }
                     max={job.progress.total}
                     value={job.progress.completed ?? 0}
                   />
                   <p className="note">
-                    {job.progress.completed ?? 0} of {job.progress.total} pairs
-                    completed
+                    {job.progress.completed ?? 0} of {job.progress.total}{" "}
+                    {isCheck ? "model loads" : "pairs"} completed
                   </p>
                 </>
               )}
@@ -415,7 +903,9 @@ export function ReportVerification({
               button={
                 job.cancel_requested
                   ? "Cancellation requested"
-                  : "Cancel benchmark"
+                  : isCheck
+                    ? "Cancel quick check"
+                    : "Cancel benchmark"
               }
               pendingLabel="Cancelling…"
               disabled={job.cancel_requested}
@@ -447,109 +937,57 @@ export function ReportVerification({
           <>
             {job && job.state !== "completed" && (
               <div className="verification-progress" role="status">
-                <p className="note">{job.error ?? `Benchmark ${job.state}.`}</p>
+                <p className="note">
+                  {job.error ??
+                    `${isCheck ? "Quick check" : "Benchmark"} ${job.state}.`}
+                </p>
                 {job.raw_artifact_id && (
-                  <a
-                    className="text-action"
-                    href={
-                      apiRoot +
-                      "/artifacts/" +
-                      encodeURIComponent(job.raw_artifact_id)
-                    }
-                    download
-                  >
-                    <Download size={14} aria-hidden /> Download partial sample
-                    evidence
-                  </a>
+                  <DownloadEvidence
+                    artifact={job.raw_artifact_id}
+                    label="Download partial sample evidence"
+                  />
                 )}
               </div>
+            )}
+            {check && (
+              <section className="verification-quick-result" aria-live="polite">
+                <div className="comparison-result-heading">
+                  <h3>Quick check result</h3>
+                  <Tag value={check.state} />
+                </div>
+                <p className="note">
+                  Candidate <EngineLabel engine={check.candidate} />
+                </p>
+                <p>{check.message}</p>
+                {!!check.cases?.length && (
+                  <p className="note">
+                    {check.cases
+                      .map(
+                        (row) =>
+                          `${row.case === "primary" ? "Primary" : "Held-out"} prompt ${row.state}`,
+                      )
+                      .join(" · ")}
+                  </p>
+                )}
+                {check.raw_artifact_id && (
+                  <DownloadEvidence
+                    artifact={check.raw_artifact_id}
+                    label="Download quick check evidence"
+                  />
+                )}
+              </section>
             )}
             {native?.comparison && (
               <ComparisonResult comparison={native.comparison} guided />
             )}
-            {native?.available && candidates.length > 0 ? (
-              <ActionForm
-                button={
-                  native.comparison
-                    ? "Run another paired benchmark"
-                    : "Run paired benchmark"
-                }
-                pendingLabel="Starting benchmark…"
-                onRun={async (data, key) => {
-                  const candidate = data.get("candidate");
-                  if (
-                    typeof candidate !== "string" ||
-                    !candidates.some((engine) => engine.id === candidate)
-                  ) {
-                    throw new Error("Choose a registered engine variant.");
-                  }
-                  const value = await submit<GuidedState>(
-                    guidedRoute,
-                    { candidate_engine_id: candidate },
-                    key,
-                  );
-                  setPollError("");
-                  setGuided((previous) =>
-                    previous?.route === guidedRoute
-                      ? { route: guidedRoute, value }
-                      : previous,
-                  );
-                }}
-              >
-                <p className="note">
-                  Compare an engine variant that implements the proposal.
-                  MetalLab alternates the reference and candidate using the same
-                  model, saved settings and two prompts. Keep the same power
-                  source throughout the benchmark.
-                </p>
-                {native.reference && (
-                  <p>
-                    Reference engine <strong>{native.reference.name}</strong>{" "}
-                    <code>{native.reference.commit.slice(0, 12)}</code>
-                  </p>
-                )}
-                {candidates.length === 1 ? (
-                  <>
-                    <input
-                      type="hidden"
-                      name="candidate"
-                      value={candidates[0].id}
-                    />
-                    <p>
-                      Candidate engine <strong>{candidates[0].name}</strong>{" "}
-                      <code>{candidates[0].commit.slice(0, 12)}</code>
-                    </p>
-                  </>
-                ) : (
-                  <label>
-                    Candidate engine
-                    <select name="candidate" required defaultValue="">
-                      <option value="" disabled>
-                        Choose an engine variant
-                      </option>
-                      {candidates.map((engine) => (
-                        <option key={engine.id} value={engine.id}>
-                          {engine.name} · {engine.commit.slice(0, 12)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </ActionForm>
-            ) : (
-              native?.reason && (
-                <p className="note">
-                  {native.reason}
-                  {native.reference && candidates.length === 0 && (
-                    <>
-                      {" "}
-                      <a href={link("Setup")}>
-                        Register an engine in Advanced setup
-                      </a>
-                    </>
-                  )}
-                </p>
-              )
+            {native && (
+              <BenchmarkLaunch
+                key={guidedRoute}
+                native={native}
+                starting={starting}
+                onStart={startBenchmark}
+                onRegister={registerBuild}
+              />
             )}
           </>
         )}

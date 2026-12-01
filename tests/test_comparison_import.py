@@ -189,3 +189,51 @@ def test_import_checks_raw_bytes_and_claims_before_retaining_private_capture(com
     assert client.get("/api/v1/artifacts/" + entry["raw_artifact_id"]).json() == {sha: capture}
     assert "raw_samples" not in client.get("/api/v1/artifacts/" + entry["artifact_ids"][0]).json()
     assert client.post(path, json=data).json()["id"] == entry["id"]
+
+
+def test_legacy_text_report_does_not_verify_archived_vision_target(comparison):
+    client, store, path, data = comparison
+    context = data["context"]
+    rid = context["investigation_id"]
+    with store.transaction() as db:
+        investigation = store.get(db, rid, "investigations")
+        artifact = store.get(db, investigation["research_data_id"], "artifacts")
+        old = json.loads(store.artifact_bytes(artifact))
+        old["version"] = 1
+        old["engine"]["adapter"] = "mlxl3"
+        old["baseline"]["status"] = "completed"
+        old["result_summary"].update(
+            headline="Time the image encoder",
+            benchmark_details_version=2,
+            capture_plan={},
+        )
+        vision = {
+            "signature": context["proposal_signature"],
+            "status": "review only",
+            "baseline_run_id": context["baseline_id"],
+            "experiment": "Time an image-only operation.",
+            "rank_score": 30,
+            "target": {"id": "vision", "path": "native/src/inkling2_vision.rs", "line_start": 512},
+        }
+        text = {
+            **vision,
+            "signature": "b" * 64,
+            "rank_score": 20,
+            "experiment": "Measure the text decode call.",
+            "target": {"id": "text", "path": "native/src/inkling2.rs", "line_start": 35},
+        }
+        old["analysis"] = {"hypotheses": [vision, text]}
+        archive = store.artifact(db, old, "legacy-report.json", rid)
+        store.update(
+            db,
+            rid,
+            research_data_id=archive["id"],
+            research_summary={"result_summary": old["result_summary"]},
+        )
+
+    updated = client.get(f"/api/v1/investigations/{rid}/summary").json()
+    assert updated["hypothesis_signature"] == text["signature"]
+    assert updated["archived_proposal_excluded"]
+    assert client.get(path).json()["available"] is False
+    assert client.get(path + "/template").status_code == 409
+    assert client.get(f"/api/v1/investigations/{rid}/report?format=json").json() == old

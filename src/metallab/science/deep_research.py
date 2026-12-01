@@ -19,6 +19,12 @@ from .optimization_registry import consult_registry, link_registry_trials, prior
 from .planner import fingerprint
 from .research_leads import matching_leads
 from .snapshots import ScienceError, _owned, git
+from .workload_scope import (
+    excluded_source_paths,
+    execution_evidence,
+    hypothesis_order,
+    speculative_observations,
+)
 
 
 @dataclass(frozen=True)
@@ -172,6 +178,7 @@ def _signature_scope(scope):
             "objective",
             "commit",
             "artifact_sha256",
+            "input_kind",
         )
         if isinstance(scope.get(k), str) and len(scope[k]) <= 128 and "/" not in scope[k]
     }
@@ -262,6 +269,8 @@ def _rust_test_ranges(repo, blob):
 
 def _source_score(path, symbol, line, scope, region):
     lower = path.lower()
+    if lower in excluded_source_paths(scope.get("adapter"), scope.get("input_kind")):
+        return -100
     if set(PurePosixPath(lower).parts) & {"examples", "tools", "scripts", "fixtures", "windows"}:
         return -100
     if scope.get("adapter") == "mlxl3" and (
@@ -300,8 +309,9 @@ def _source_score(path, symbol, line, scope, region):
     known = ("qwen", "gemma", "llama", "lfm", "inkling", "mistral", "deepseek")
     other_family = any(x in lower and x not in family for x in known)
     ling_module = re.search(r"(?:^|[/_.-])ling(?:[0-9/_.-]|$)", lower)
-    if (any(x in family for x in known) or "ling" in family) and (
-        other_family or (ling_module and "ling" not in family)
+    ling_family = family.startswith(("ling", "bailing"))
+    if (any(x in family for x in known) or ling_family) and (
+        other_family or (ling_module and not ling_family)
     ):
         return -100
     if scope.get("mtp_active") and any(
@@ -319,6 +329,14 @@ def _source_score(path, symbol, line, scope, region):
     score += 3 * int(scope.get("expert_policy", False) and "flash" in lower)
     score += 2 * int(lower.startswith(("native/", "mlx_lm/")))
     score += 2 * int("(" in line and not line.lstrip().startswith(("fn ", "def ", "pub fn ")))
+    if region.key == "speculation":
+        evidence = execution_evidence(
+            {"path": path, "symbol": symbol}, region.key, scope.get("speculation_observations", [])
+        )
+        if evidence == "mechanism observed":
+            score += 6
+        elif evidence == "outside measured path":
+            score = max(0, score - 2)
     return score
 
 
@@ -333,9 +351,15 @@ def _search_anchors(db, snap, region, group, scope):
     }[group]
     terms = " OR ".join('"' + w + '"' for w in region.words)
     cols = "e.id,e.commit_sha,e.blob,e.path,e.symbol,e.line_start,e.text"
+    excluded = (
+        excluded_source_paths(scope.get("adapter"), scope.get("input_kind"))
+        if group != "historical"
+        else ()
+    )
+    exclusion_sql = " AND e.path NOT IN (" + ",".join("?" for _ in excluded) + ")" if excluded else ""
     rows = db.execute(
-        f"SELECT {cols} FROM science_fts JOIN science_evidence e ON e.rowid=science_fts.rowid WHERE e.snapshot_id=? AND science_fts MATCH ? AND {role_sql} ORDER BY bm25(science_fts,2,3,1),e.rowid LIMIT 54",
-        (snap["id"], terms),
+        f"SELECT {cols} FROM science_fts JOIN science_evidence e ON e.rowid=science_fts.rowid WHERE e.snapshot_id=? AND science_fts MATCH ? AND {role_sql}{exclusion_sql} ORDER BY bm25(science_fts,2,3,1),e.rowid LIMIT 54",
+        (snap["id"], terms, *excluded),
     )
     results = []
     for ident, commit, blob, path, symbol, start, text in rows:
@@ -584,7 +608,9 @@ def _runtime(scope, sample, records):
                 "speculation",
                 item.get("source_field"),
                 item.get("blocks"),
-                item["activation"],
+                "observed"
+                if item["activation"] == "active" and _num(item.get("blocks")) and item["blocks"] > 0
+                else item["activation"],
                 item.get("confidence", "Native dispatch observation."),
             )
     if not sample or not scope.get("artifact_sha256"):
@@ -634,6 +660,14 @@ def _runtime(scope, sample, records):
         accepted = stats.get(prefix + "_accepted_tokens")
         proposed = stats.get(prefix + "_proposed_tokens")
         blocks = stats.get(prefix + "_blocks")
+        if type(blocks) is int and blocks > 0:
+            add(
+                "speculation",
+                f"stats.{prefix}_blocks",
+                blocks,
+                "observed",
+                f"The engine counted {blocks} executed {prefix.upper()} blocks in this request.",
+            )
         if (
             all(type(n) is int for n in (accepted, proposed, blocks))
             and 0 <= accepted <= proposed
@@ -669,7 +703,12 @@ def _candidate(region, entry, scope, diagnosis, priors, public, *, target=None):
     context = ""
     if region.key == "speculation":
         observed = next(
-            (o for o in entry["observations"] if o["source_field"] == "stats.mtp_acceptance"), None
+            (
+                o
+                for o in speculative_observations(target, entry["observations"])
+                if o["source_field"] == "stats.mtp_acceptance"
+            ),
+            None,
         )
         if observed:
             values = observed["value"]
@@ -716,6 +755,7 @@ def _candidate(region, entry, scope, diagnosis, priors, public, *, target=None):
         ),
         None,
     )
+    evidence = execution_evidence(target, region.key, entry["observations"])
     active = entry["activation"]
     status = "review only"
     rationale = f"Inspect the anchored operation in {target['symbol'] or target['path']} during the {region.phase} phase."
@@ -723,7 +763,7 @@ def _candidate(region, entry, scope, diagnosis, priors, public, *, target=None):
     if duplicate:
         status = "previously evaluated"
         rationale = "The experiment signature already has a recorded result under this scope."
-    elif active == "inactive":
+    elif active == "inactive" or evidence == "outside measured path":
         status = "outside measured path"
         rationale = "The relevant runtime counters or policy markers excluded the mechanism from this run."
     elif (
@@ -766,6 +806,7 @@ def _candidate(region, entry, scope, diagnosis, priors, public, *, target=None):
         "evidence_ids": list(dict.fromkeys(anchor_ids)),
         "source_ids": [s["id"] for s in linked[:3]],
         "rank_score": score,
+        "execution_evidence": evidence,
         "reason": rationale,
         "rationale": rationale,
         "experiment": change,
@@ -819,6 +860,7 @@ def analyze_repository(
     goal_topics = {topic for topic, pattern in aliases.items() if re.search(pattern, goal, re.IGNORECASE)}
     registry_scope = {key: scope.get(key) for key in ("model_fingerprint", "chip", "memory_gib")}
     scope = _signature_scope(scope) | {"metrics": scope.get("metrics", {}), "goal_topics": goal_topics}
+    excluded = excluded_source_paths(scope.get("adapter"), scope.get("input_kind"))
 
     if snapshot:
         _, snapshot = _owned(Path(snapshot["repository"]).parent.parent.parent, snapshot)
@@ -874,6 +916,11 @@ def analyze_repository(
         "public_sources": public,
         "limitations": limitations,
     }
+    if excluded:
+        report["workload_exclusions"] = [
+            {"path": path, "reason": "A text request skips image encoding during inference."}
+            for path in excluded
+        ]
     total = 3 + len(REGIONS) * (2 if depth == "deep" else 1)
     completed = 0
 
@@ -911,6 +958,7 @@ def analyze_repository(
             )
         )
     runtime = _runtime(scope, sample, persisted)
+    scope["speculation_observations"] = runtime.get("speculation", [])
     priors = []
     for item in history:
         nested = item.get("hypothesis") or {}
@@ -928,11 +976,9 @@ def analyze_repository(
         implementation = [a for a in anchors if a["kind"] == "implementation"]
         observations = {o["id"]: o for o in runtime.get(region.key, [])}
         states = {o["status"] for o in observations.values()}
-        if {"active", "inactive"} <= states:
-            # MTP and DFlash are distinct dispatches. Mixed markers do not prove
-            # that the entire speculative family was inactive.
-            activation = "active"
-        elif "active" in states:
+        # MTP and DFlash are distinct dispatches. A measured block from
+        # either keeps the family active even if the other was inactive.
+        if "active" in states or (region.key == "speculation" and "observed" in states):
             activation = "active"
         elif "inactive" in states:
             activation = "inactive"
@@ -1047,6 +1093,16 @@ def analyze_repository(
                 traced, added = revision_study.compare_paths(
                     texts, implementations, make_anchor, score, named_history, PATTERNS[region.key]
                 )
+                if region.key == "speculation":
+                    priorities = {"outside measured path": 0, "unverified": 1, "mechanism observed": 2}
+                    for target, _, path in traced:
+                        path["execution_evidence"] = execution_evidence(
+                            target, region.key, entry["observations"]
+                        )
+                    traced.sort(
+                        key=lambda row: (priorities[row[2]["execution_evidence"]], row[2]["score"]),
+                        reverse=True,
+                    )
                 path_coverage["mechanisms_with_competing_paths"] += int(len(traced) > 1)
                 path_coverage["paths_inspected"] += len(traced)
                 path_coverage["called_definitions_followed"] += sum(
@@ -1093,7 +1149,9 @@ def analyze_repository(
                 }
                 detail = entry["name"] + ": no eligible implementation found in the revision sample."
             emit("trace." + region.key, detail)
-        alternatives.sort(key=lambda row: (-row["rank_score"], row["signature"]))
+        alternatives.sort(
+            key=lambda row: (not hypothesis_order(row)[0], -row["rank_score"], row["signature"])
+        )
         retained: set[tuple[str, int]] = set()
         for alternative in alternatives:
             site = (alternative["target"]["blob"], alternative["target"]["line_start"])
@@ -1103,7 +1161,7 @@ def analyze_repository(
 
     for hypothesis in hypotheses:
         link_registry_trials(hypothesis, registry["entries"])
-    hypotheses.sort(key=lambda h: (-h["rank_score"], h["mechanism"]))
+    hypotheses.sort(key=hypothesis_order, reverse=True)
     emit("synthesis", f"Ranked {len(hypotheses)} experiments using revision, workload and counterevidence.")
     return report
 
@@ -1248,9 +1306,17 @@ def suggest_hypotheses(report, *, endpoint, model, enabled=False, share_excerpts
         raise ScienceError("Reserve between one and three model suggestions.")
     conn = connectors._local_connection(endpoint, model)
     anchors = {}
+    scope = report.get("scope") or {}
+    excluded = excluded_source_paths(scope.get("adapter"), scope.get("input_kind"))
     for i in report.get("inventory", []):
         for anchor in i["anchors"]:
-            if anchor["kind"] == "implementation" and i["activation"] != "inactive":
+            if (
+                anchor["kind"] == "implementation"
+                and anchor.get("path") not in excluded
+                and i.get("activation") != "inactive"
+                and execution_evidence(anchor, i["mechanism"], i.get("observations") or [])
+                != "outside measured path"
+            ):
                 # Use opaque references by default. Names and source fragments
                 # are included only under the explicit excerpt-sharing grant.
                 anchors[anchor["id"]] = (i["mechanism"], anchor)

@@ -20,6 +20,8 @@ Results carry the commit, Git blob ID, relative path, symbol, line span, evidenc
 
 Deep reports compare up to three pinned definitions for each mechanism. The report explains which callers, tests and operations motivated the ranking, and proposes measurements that can distinguish the paths. Use a matched runtime trace to establish where the measured work ran. Apple documents dependency inspection and Metal system tracing in its [Metal developer tools guide](https://developer.apple.com/metal/tools/).
 
+The saved workload records its input kind. For a text-only MLXL3 request, the research agent excludes the Inkling and LFM3 image encoders before choosing source candidates. Positive execution counters give the matching verifier priority. When the evidence does not establish that the specific operation ran, the report asks for an invocation count on the saved request before comparing a change. Older reports retain their original export and show an updated recommendation when the original target falls outside the text workload.
+
 ## A reproducible MLXL3 query
 
 The source inspection used MLXL3 commit `ede7f3b8d8cbdc995726d48ffff50b276338c039` with Git 2.54.0 on arm64 macOS. Extractor `symbols-v2` indexed 134 of 1,898 tracked files, representing 3,017,980 source bytes and 120 history subjects. The other 1,764 files fell outside its configured paths, types, encoding or size limits. The 4 MiB per-file cap includes the optimization journal at this revision. The aggregate indexed input cap is 64 MiB.

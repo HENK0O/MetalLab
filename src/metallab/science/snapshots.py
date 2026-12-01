@@ -418,7 +418,23 @@ def review_patch(snap, managed_root, patch, allowed_paths, job_id):
     return result
 
 
-def inspect_recovery(managed_root):
+def allocated_bytes(path: Path) -> int:
+    """Estimate allocated blocks without following symbolic links."""
+    if path.is_symlink() or not path.is_dir():
+        return 0
+    total = 0
+    for folder, dirs, names in os.walk(path, followlinks=False):
+        for item in (Path(folder), *(Path(folder) / name for name in (*dirs, *names))):
+            try:
+                # Directories are counted when visited rather than from their parent.
+                if item == Path(folder) or item.is_symlink() or not item.is_dir():
+                    total += item.lstat().st_blocks * 512
+            except FileNotFoundError:
+                continue
+    return total
+
+
+def inspect_recovery(managed_root, *, sizes=False):
     """Dry-run inventory of complete registrations and interrupted directories."""
     shelf = Path(managed_root).resolve() / "snapshots"
     if not shelf.exists():
@@ -429,17 +445,20 @@ def inspect_recovery(managed_root):
     for path in sorted(shelf.iterdir()):
         if not re.fullmatch("[a-f0-9]{32}", path.name) or path.resolve() != path:
             continue
+        usage = {"allocated_bytes": allocated_bytes(path)} if sizes else {}
         marker = path / "registry.json"
         if not marker.is_file() or marker.is_symlink():
-            results.append({"snapshot_id": path.name, "status": "incomplete snapshot"})
+            results.append({"snapshot_id": path.name, "status": "incomplete snapshot", **usage})
             continue
         try:
             record = json.loads(marker.read_text())
             _owned(managed_root, record)
         except (ValueError, OSError, KeyError):
-            results.append({"snapshot_id": path.name, "status": "ownership changed"})
+            results.append({"snapshot_id": path.name, "status": "ownership changed", **usage})
             continue
-        results.append({"snapshot_id": path.name, "commit": record["commit"], "status": "registered"})
+        results.append(
+            {"snapshot_id": path.name, "commit": record["commit"], "status": "registered", **usage}
+        )
         candidates = path / "candidates"
         if candidates.resolve() != candidates or not candidates.is_dir():
             continue
@@ -465,9 +484,57 @@ def inspect_recovery(managed_root):
                 except (OSError, ValueError, KeyError):
                     status = "ownership changed"
             results.append(
-                {"snapshot_id": path.name, "job_id": job, "candidate_id": worktree.name, "status": status}
+                {
+                    "snapshot_id": path.name,
+                    "job_id": job,
+                    "candidate_id": worktree.name,
+                    "status": status,
+                    **({"allocated_bytes": allocated_bytes(worktree)} if sizes else {}),
+                }
             )
     return results
+
+
+def cleanup_unused_snapshot(managed_root, snapshot_id, *, registered_ids, confirm=False, preview_key=None):
+    """Remove an unreferenced and unchanged source copy after a fresh preview."""
+    if not re.fullmatch("[a-f0-9]{32}", snapshot_id) or snapshot_id in registered_ids:
+        raise ScienceError("Registered source copies are kept for their engines and past reports.")
+    shelf = Path(managed_root).resolve() / "snapshots"
+    original = shelf / snapshot_id
+    marker = original / "registry.json"
+    if shelf.is_symlink() or original.is_symlink() or marker.is_symlink() or not marker.is_file():
+        raise ScienceError("Select an intact MetalLab source copy.")
+    directory, record = _owned(managed_root, json.loads(marker.read_text()))
+    if directory != original or directory.stat().st_uid != os.getuid():
+        raise ScienceError("The source copy no longer belongs to MetalLab.")
+    baseline = directory / "baseline"
+    if (
+        {path.name for path in directory.iterdir()}
+        - {"baseline", "repository.git", "registry.json", "history.json"}
+        or _out(baseline, "rev-parse", "HEAD") != record["commit"]
+        or git(baseline, "status", "--porcelain", "--untracked-files=all").stdout
+        or git(baseline, "ls-files", "--others", "-z").stdout
+    ):
+        raise ScienceError("This source copy has edits or candidate files. Review them before cleanup.")
+    stamp = directory.stat()
+    key = hashlib.sha256(
+        f"{snapshot_id}:{stamp.st_dev}:{stamp.st_ino}:{stamp.st_ctime_ns}".encode()
+    ).hexdigest()
+    result = {
+        "snapshot_id": snapshot_id,
+        "commit": record["commit"],
+        "allocated_bytes": allocated_bytes(directory),
+        "status": "preview",
+        "preview_key": key,
+    }
+    if confirm:
+        if preview_key != key or not shutil.rmtree.avoids_symlink_attacks:
+            raise ScienceError("Preview the same source copy again before removing it.")
+        if not os.path.samestat(stamp, directory.lstat()):
+            raise ScienceError("The source copy changed after inspection.")
+        shutil.rmtree(directory)
+        result["status"] = "removed"
+    return result
 
 
 def cleanup_worktree(snap, managed_root, job_id, *, active_job_ids, confirm=False):

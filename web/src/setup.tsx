@@ -15,6 +15,7 @@ import {
   Section,
 } from "./components";
 import {
+  apiRoot,
   errorText,
   link,
   readable,
@@ -228,30 +229,55 @@ function WorkloadForm({
     </ActionForm>
   );
 }
-const demoMetrics = [
-  {
-    label: "Decode throughput",
-    baseline: "32.0 tok/s",
-    candidate: "35.84 tok/s",
-  },
-  {
-    label: "Prefill throughput",
-    baseline: "110.0 tok/s",
-    candidate: "123.2 tok/s",
-  },
-  { label: "Time to first token", baseline: "81 ms", candidate: "81 ms" },
-  { label: "Peak allocator memory", baseline: "256 MiB", candidate: "256 MiB" },
-  { label: "Output tokens", baseline: "32", candidate: "32 identical" },
-];
+type NativeDemo = {
+  model: string;
+  engine: string;
+  chip: string;
+  conditions: { power: string; protocol: string };
+  decision: {
+    verdict: string;
+    plan: { minimum_effect_pct: number };
+    cases: {
+      case: string;
+      held_out: boolean;
+      objective: {
+        baseline: number;
+        candidate: number;
+        effect_pct: number;
+        interval_pct: [number, number];
+        n: number;
+      };
+    }[];
+  };
+};
+const demoRoute = "/demo/comparison";
+const demoEffect = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2,
+  signDisplay: "exceptZero",
+  style: "percent",
+});
 
 function DemoPreview() {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [demo, setDemo] = useState<NativeDemo>();
+  const [error, setError] = useState("");
+
+  function load() {
+    setError("");
+    request<NativeDemo>(demoRoute)
+      .then(setDemo)
+      .catch((cause) => setError(errorText(cause)));
+  }
+
   return (
     <>
       <button
         className="secondary"
         type="button"
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => {
+          dialog.current?.showModal();
+          if (!demo) load();
+        }}
       >
         Try the demo
       </button>
@@ -271,47 +297,85 @@ function DemoPreview() {
             <X size={18} aria-hidden />
           </button>
         </header>
-        <p>
-          Synthetic measurements from the built-in fixture. No models are loaded
-          and this workspace stays unchanged.
-        </p>
-        <div className="demo-decision">
-          <strong>Validated improvement in the fixture</strong>
-          <p>
-            Smaller prefill chunks produced a 12% decode gain on both fixture
-            prompts. First-token latency, peak memory, and ordered output tokens
-            stayed the same.
-          </p>
-        </div>
-        <div className="table-scroll">
-          <table aria-label="Synthetic paired measurements">
-            <thead>
-              <tr>
-                <th scope="col">Metric</th>
-                <th scope="col">Before</th>
-                <th scope="col">After</th>
-              </tr>
-            </thead>
-            <tbody>
-              {demoMetrics.map(({ label, baseline, candidate }) => (
-                <tr key={label}>
-                  <th scope="row">{label}</th>
-                  <td>{baseline}</td>
-                  <td>{candidate}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <details className="disclosure">
-          <summary>Conditions and guardrails</summary>
-          <p>
-            Deterministic fixture engine and token model. The same seed and
-            output budget were used for each pair. The candidate changed the
-            prefill step from 2,048 to 512 tokens. A separate held-out prompt
-            confirmed the fixture result.
-          </p>
-        </details>
+        {error ? (
+          <>
+            <p role="alert">{error}</p>
+            <button type="button" className="secondary" onClick={load}>
+              Retry demo
+            </button>
+          </>
+        ) : demo ? (
+          <>
+            <p>
+              Recorded on {demo.chip} with {demo.model} and two {demo.engine}{" "}
+              builds.
+            </p>
+            <div className="demo-decision">
+              <strong>{readable(demo.decision.verdict)}</strong>
+              <p>
+                Output matched across all{" "}
+                {demo.decision.cases.reduce(
+                  (count, item) => count + item.objective.n,
+                  0,
+                )}{" "}
+                pairs. The 95% interval includes zero on both prompts.
+              </p>
+            </div>
+            <div className="table-scroll">
+              <table aria-label="Native paired measurements">
+                <thead>
+                  <tr>
+                    <th scope="col">Prompt</th>
+                    <th scope="col">Reference</th>
+                    <th scope="col">Candidate</th>
+                    <th scope="col">Paired effect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...demo.decision.cases]
+                    .sort((a, b) => Number(a.held_out) - Number(b.held_out))
+                    .map(({ case: name, held_out, objective }) => (
+                      <tr key={name}>
+                        <th scope="row">{held_out ? "Held-out" : "Primary"}</th>
+                        <td>{objective.baseline.toFixed(2)} tok/s</td>
+                        <td>{objective.candidate.toFixed(2)} tok/s</td>
+                        <td>
+                          <strong>
+                            {demoEffect.format(objective.effect_pct / 100)}
+                          </strong>
+                          <br />
+                          <small>
+                            95% interval{" "}
+                            {objective.interval_pct
+                              .map((value) => demoEffect.format(value / 100))
+                              .join(" to ")}
+                          </small>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+            <details className="disclosure">
+              <summary>Conditions and guardrails</summary>
+              <p>
+                {demo.conditions.power}. A fresh model load for each arm. Eight
+                measured pairs per prompt and a{" "}
+                {demo.decision.plan.minimum_effect_pct}% minimum improvement.{" "}
+                {demo.conditions.protocol}
+              </p>
+            </details>
+            <a
+              className="secondary"
+              href={apiRoot + demoRoute + "?download=true"}
+              download
+            >
+              Download anonymized measurements
+            </a>
+          </>
+        ) : (
+          <p role="status">Loading the native comparison…</p>
+        )}
       </dialog>
     </>
   );
@@ -545,7 +609,7 @@ function GeneralSettings({
           </Empty>
         )}
       </Section>
-      <RecoveryInventory />
+      <RecoveryInventory experiments={w.experiments} />
       <Section title="Diagnostics">
         <p className="padded">
           Inspect local requirements from the terminal with{" "}

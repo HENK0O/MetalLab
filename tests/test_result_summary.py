@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from metallab.research_agent import summarize_result
 from metallab.science.optimization_registry import consult_registry
+from metallab.science.result_summary import report_selection
 
 
 def report():
@@ -144,6 +145,47 @@ def test_report_distinguishes_phase_timings_from_operation_attribution():
         "attribution": "Operation and cost to verify",
         "profile_available": True,
     }
+
+
+def test_old_text_report_reselects_an_eligible_target_and_requests_activation_capture():
+    doc = report()
+    doc.update(
+        version=1,
+        engine={"adapter": "mlxl3"},
+        workload={"digest": "saved-text-workload"},
+    )
+    saved_target = doc["analysis"]["hypotheses"][-1]
+    saved_target["target"] = {
+        "id": "image-site",
+        "path": "native/src/inkling2_vision.rs",
+        "line_start": 512,
+    }
+    saved_target["rank_score"] = 102
+    doc["result_summary"] = {"hypothesis_signature": "selected", "headline": "Measure the vision encoder"}
+    doc["analysis"]["inventory"][0]["observations"] = []
+
+    result = report_selection(doc)
+    assert result["hypothesis_signature"] == "lower"
+    assert result["archived_proposal_excluded"] is True
+    assert "image-encoder target was removed" in result["workload_notice"]
+    assert "vision.rs" not in result["experiment_brief"]
+    capture = result["capture_plan"]
+    assert capture["title"] == "Confirm the proposed operation runs"
+    assert "native/verify.rs:27" in capture["instruction"]
+    assert "invocation count" in capture["instruction"] and "zero calls" in capture["instruction"]
+    assert doc["result_summary"]["hypothesis_signature"] == "selected"
+
+
+def test_unrelated_speculation_counter_does_not_promote_a_different_verifier():
+    doc = report()
+    rows = doc["analysis"]["hypotheses"]
+    rows[-1]["target"] = {"id": "inactive", "path": "native/src/dflash.rs", "line_start": 3}
+    rows[-1]["rank_score"] = 60
+    rows[-2]["target"] = {"id": "mtp-site", "path": "native/src/mtp.rs", "line_start": 15}
+    rows[-2]["rank_score"] = 1
+    result = summarize_result(doc)
+    assert result["hypothesis_signature"] == "lower"
+    assert "Mechanism observed" in result["proposal_evidence"]["attribution"]
 
 
 def test_allocator_capture_instructions_keep_settings_and_other_counters_separate():

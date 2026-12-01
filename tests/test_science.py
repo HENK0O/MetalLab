@@ -365,6 +365,27 @@ def test_failed_snapshot_rolls_back(checkout, tmp_path):
     assert science.inspect_recovery(lab) == []
 
 
+def test_unused_source_cleanup_is_scoped_and_requires_a_preview(checkout, tmp_path):
+    from metallab.science.snapshots import cleanup_unused_snapshot
+
+    lab = tmp_path / "lab"
+    saved = science.snapshot(checkout, "HEAD", lab)
+    source_id = saved["id"]
+    [copy] = science.inspect_recovery(lab, sizes=True)
+    assert copy["commit"] == saved["commit"] and copy["allocated_bytes"] > 0
+    with pytest.raises(ValueError, match="Registered source copies"):
+        cleanup_unused_snapshot(lab, source_id, registered_ids={source_id}, confirm=True)
+    with pytest.raises(ValueError, match="Preview the same source copy"):
+        cleanup_unused_snapshot(lab, source_id, registered_ids=set(), confirm=True)
+    preview = cleanup_unused_snapshot(lab, source_id, registered_ids=set())
+    assert preview["allocated_bytes"] == copy["allocated_bytes"]
+    result = cleanup_unused_snapshot(
+        lab, source_id, registered_ids=set(), confirm=True, preview_key=preview["preview_key"]
+    )
+    assert result["status"] == "removed"
+    assert science.inspect_recovery(lab) == [] and (checkout / "core.py").is_file()
+
+
 def test_provider_content_cap():
     from metallab.science.http_transport import read_response
 

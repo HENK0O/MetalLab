@@ -304,8 +304,11 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.get(prefix + "/investigations/{rid}/summary")
     def research_summary(rid: str):
-        from .research_agent import summarize_result
-        from .science.result_summary import BENCHMARK_DETAILS_VERSION
+        from .science.result_summary import (
+            BENCHMARK_DETAILS_VERSION,
+            PROPOSAL_SELECTION_VERSION,
+            report_selection,
+        )
 
         with store.connection() as db:
             item = store.get(db, rid, "investigations")
@@ -313,26 +316,23 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             if not report_id:
                 raise Problem("report_pending", "The optimization report is not ready yet.", 404)
             summary = (item.get("research_summary") or {}).get("result_summary")
-            detail_fields = (
-                "prior_benchmarks",
-                "baseline_label",
-                "baseline_metrics",
-                "experiment_brief",
-                "proposal_evidence",
-                "capture_plan",
-                "benchmark_details_version",
-            )
             if (
                 summary
                 and summary.get("benchmark_details_version") == BENCHMARK_DETAILS_VERSION
-                and all(key in summary for key in detail_fields)
+                and summary.get("proposal_selection_version") == PROPOSAL_SELECTION_VERSION
             ):
                 return summary
             artifact = store.get(db, report_id, "artifacts")
-        result = summarize_result(json.loads(store.artifact_bytes(artifact)))
-        if summary:
-            fields = {key: result[key] for key in detail_fields}
-            return {**summary, **fields}
+        report = json.loads(store.artifact_bytes(artifact))
+        result = report_selection(report)
+        if (
+            summary
+            and summary.get("headline")
+            and not report.get("result_summary")
+            and not summary.get("hypothesis_signature")
+            and not (report.get("analysis") or {}).get("hypotheses")
+        ):
+            result["headline"] = summary["headline"]
         return result
 
     @app.get(prefix + "/investigations/{rid}/verification")
@@ -361,7 +361,12 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.post(prefix + "/investigations/{rid}/verification/guided")
     def run_guided_verification(req: Request, rid: str, data: guided_comparison.GuidedInput):
-        submission(req, data, lambda db, body: guided_comparison.start(lab, db, rid, **body))
+        body = data.model_dump(exclude_defaults=True)
+        store.submit(
+            req.headers.get("idempotency-key"),
+            [req.url.path, body],
+            lambda db: guided_comparison.start(lab, db, rid, **body),
+        )
         return guided_verification_status(rid)
 
     @app.post(prefix + "/investigations/{rid}/cancel")
@@ -537,11 +542,63 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             }[capture["method"]],
         )
 
+    @app.get(prefix + "/demo/comparison")
+    def native_demo(download: bool = False):
+        from importlib.resources import files
+
+        headers = (
+            {"Content-Disposition": 'attachment; filename="metallab-native-demo.json"'} if download else {}
+        )
+        return Response(
+            files("metallab").joinpath("native_demo.json").read_bytes(),
+            media_type="application/json",
+            headers=headers,
+        )
+
+    def registered_sources(db):
+        copies: dict[str, list[str]] = {}
+        for engine in store.items(db, "engines"):
+            if snapshot_id := (engine.get("snapshot") or {}).get("id"):
+                copies.setdefault(snapshot_id, []).append(engine.get("name") or engine["kind"])
+        return copies
+
     @app.get(prefix + "/maintenance/recovery")
     def recovery():
-        from .science import inspect_recovery
+        from .science.snapshots import allocated_bytes, inspect_recovery
 
-        return {"items": inspect_recovery(root / "sources")}
+        with store.connection() as db:
+            copies = registered_sources(db)
+        items = inspect_recovery(root / "sources", sizes=True)
+        for item in items:
+            if "candidate_id" not in item:
+                item["engines"] = copies.get(item["snapshot_id"], [])
+                item["can_preview_cleanup"] = item["status"] == "registered" and not item["engines"]
+        return {
+            "items": items,
+            "totals": {
+                "sources": sum(item["allocated_bytes"] for item in items if "candidate_id" not in item),
+                "artifacts": allocated_bytes(root / "artifacts"),
+                "profiles": allocated_bytes(root / "profiles"),
+            },
+        }
+
+    @app.post(prefix + "/maintenance/snapshots/{snapshot_id}/cleanup")
+    def cleanup_snapshot(snapshot_id: str, data: c.SnapshotCleanup):
+        from .science.snapshots import cleanup_unused_snapshot
+
+        with store.transaction() as db:
+            if any(
+                job["status"] in {"queued", "preparing", "running", "validating"}
+                for job in store.items(db, "jobs")
+            ):
+                raise Problem("active_job", "Wait for local benchmark and indexing jobs to finish.", 409)
+            return cleanup_unused_snapshot(
+                root / "sources",
+                snapshot_id,
+                registered_ids=registered_sources(db),
+                confirm=data.confirm,
+                preview_key=data.preview_key,
+            )
 
     @app.post(prefix + "/maintenance/cleanup/{rid}")
     def cleanup(rid: str, data: c.Cleanup):

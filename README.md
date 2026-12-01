@@ -6,12 +6,12 @@ MetalLab is a local investigation workspace for maintainers of Apple Silicon inf
 
 ## Install MetalLab
 
-**[Download MetalLab v0.1.0a2 (.whl)](https://github.com/HENK0O/MetalLab/releases/download/v0.1.0a2/metallab-0.1.0a2-py3-none-any.whl)**
+**[Download MetalLab v0.1.0a3 (.whl)](https://github.com/HENK0O/MetalLab/releases/download/v0.1.0a3/metallab-0.1.0a3-py3-none-any.whl)**
 
 You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv tool install ./metallab-0.1.0a2-py3-none-any.whl
+uv tool install ./metallab-0.1.0a3-py3-none-any.whl
 metallab serve --open
 ```
 

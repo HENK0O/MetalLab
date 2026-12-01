@@ -29,6 +29,31 @@ def make_lab(root):
     return lab, worker
 
 
+def test_native_demo_is_replayable_and_does_not_create_workspace_records(tmp_path):
+    from metallab.science.compare import compare
+    from metallab.store import digest
+
+    app = make_app(tmp_path / "workspace")
+    client = TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={"Authorization": "Bearer " + app.state.auth.cli}
+    )
+    before = client.get("/api/v1/state").json()
+    demo = client.get("/api/v1/demo/comparison?download=true")
+    assert demo.is_success and "attachment" in demo.headers["content-disposition"]
+    assert str(tmp_path).encode() not in demo.content and b"/Users/" not in demo.content
+    document = demo.json()
+    for pair in document["pairs"]:
+        for side in ("baseline", "candidate"):
+            record = pair[side]
+            assert record["artifact_sha256"] == digest(
+                {key: value for key, value in record.items() if key != "artifact_sha256"}
+            )
+    decision = compare(document["pairs"], document["decision"]["plan"], allow_token_digests=True)
+    assert decision == document["decision"]
+    assert decision["quality"] == "passed" and decision["verdict"] == "inconclusive"
+    assert client.get("/api/v1/state").json() == before
+
+
 def test_loopback_host_origin_ticket_csrf_and_artifacts(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app, base_url="http://127.0.0.1:8765")

@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 
 from .evidence import SYMBOL, _supported
 from .snapshots import SOURCE_SUFFIXES, ScienceError, _tree, git
+from .workload_scope import excluded_source_paths
 
 MAX_FILES = 320
 MAX_BYTES = 20 * 1024**2
@@ -180,6 +181,7 @@ def _rank(path, scope):
 def read_revision(snapshot, scope):
     """Select source and tests independently from the general text index and verify every Git blob."""
     repo = snapshot["repository"]
+    excluded = excluded_source_paths(scope.get("adapter"), scope.get("input_kind"))
     eligible = [
         (path, oid, size)
         for mode, oid, size, path in _tree(repo, snapshot["commit"])
@@ -188,6 +190,7 @@ def read_revision(snapshot, scope):
         and PurePosixPath(path).suffix.lower() in SOURCE_SUFFIXES
         and _supported(path)
         and not ARCHIVE.search(path)
+        and path not in excluded
     ]
     ordered = sorted(eligible, key=lambda row: _rank(row[0], scope))
     chosen = []

@@ -399,6 +399,7 @@ def execute(lab, item, run, engine, model, workload, check):
         "commit": engine.get("commit"),
         "run_id": run.get("id"),
         "workload_id": workload.get("id"),
+        "input_kind": "text" if isinstance(workload.get("prompt"), str) else None,
         "model_id": model.get("id"),
         "hardware_id": digest([hardware.get(key) for key in ("chip", "arch", "os_build")]),
         "metrics": run.get("metrics") or {},
@@ -577,6 +578,7 @@ def execute(lab, item, run, engine, model, workload, check):
             if workload
             else None,
             "max_tokens": workload.get("max_tokens", options["max_tokens"]),
+            "input_kind": scope["input_kind"],
         },
         "baseline": {
             "id": run.get("id"),

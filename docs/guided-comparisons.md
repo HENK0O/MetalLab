@@ -14,9 +14,18 @@ A guided comparison reruns the model and both saved prompts from a completed inv
      --revision "$CANDIDATE_REVISION" --executable "$CANDIDATE_RUNTIME"
    ```
 
-3. Use arm A for **Investigate performance**. In the completed report, open **Verify this proposal**, select arm B and start the guided comparison. Keep the Mac on the same power source throughout. Reopen the same report to rerun the comparison.
+3. Use arm A for **Investigate performance**. In the completed report, open **Verify this proposal** to check registered builds against the reference. MetalLab shows missing runtime files, bridge or adapter versions, dependency lock and library mismatches, and the allocator support required by controlled baselines. It lists changed paths from the two pinned source trees and checks whether the proposed file changed. A matching filename does not establish that the specific operation changed.
 
 The supervisor runs trusted registered binaries with a controlled environment. If the experiment depends on a custom environment toggle or a resident model, capture it independently with the [external comparison protocol](external-comparisons.md).
+
+## Check the cost and start
+
+The report shows how many times it will load the model. The time estimate uses the saved baseline's elapsed time when available, or its measured load and request time. Candidate startup and the held-out prompt can take a different amount of time.
+
+- **Run quick check** loads each of the two arms once on each saved prompt, for four loads. It checks startup, effective settings, prompt length, and ordered output tokens. It saves the captures and displays the readiness result without issuing a performance verdict.
+- **Run full comparison** uses four warm-ups and 32 measured requests in fresh processes, for 36 loads. The four quick-check samples stay separate from the eight confirmation pairs per prompt. Keep the Mac on the same power source throughout each job. Reopen the report to rerun either stage.
+
+If the saved profile and native output confirm active MTP at the same depth, **Advanced** can compare a different MTP depth using the reference build. The experiment keeps the same model, draft, workload and other settings. MetalLab checks the observed depth on both arms before using their measurements.
 
 ## Inspect the evidence
 

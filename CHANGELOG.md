@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0a3
+
+- Exclude image encoders from text-only research, prioritize observed execution, and ask for an activation capture when the proposed operation is unverified.
+- Register a candidate from the report and inspect build compatibility, modified files, and estimated comparison time before launching.
+- Run a four-load check for matching settings and outputs before a full confirmation. Compare eligible MTP depths on the same MLXL3 build in advanced mode.
+- Inspect benchmark storage by revision and preview cleanup for unused source copies and reviewed candidate worktrees.
+- Explore an inconclusive native Qwen comparison in the demo and download its anonymized paired measurements.
+
 ## 0.1.0a2
 
 - Compare two registered MLXL3 builds from the optimization report with automatic alternating captures and output checks.

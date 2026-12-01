@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from .contracts import Input
 from .science.compare import compare
+from .science.result_summary import archived_hypothesis, report_selection
 from .store import Problem, digest
 
 HEX = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -121,6 +122,12 @@ def _scope(store, db, investigation):
     summary = report.get("result_summary") or {}
     if not summary.get("hypothesis_signature"):
         return None, "A selected experiment with a recorded source target is required."
+    proposal = archived_hypothesis(report)
+    if proposal and report_selection(report).get("hypothesis_signature") != summary["hypothesis_signature"]:
+        return (
+            None,
+            "The original proposal is outside the saved request. Run a fresh investigation to verify a new proposal.",
+        )
     engine = store.get(db, run["engine_id"], "engines")
     model = store.get(db, run["model_id"], "models")
     work = store.get(db, run["workload_id"], "workloads")
@@ -175,6 +182,7 @@ def _scope(store, db, investigation):
         "workloads": workloads,
         "baseline_settings": run.get("effective_config") or {},
         "proposal": summary.get("headline"),
+        "proposal_path": ((proposal or {}).get("target") or {}).get("path"),
     }, None
 
 

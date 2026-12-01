@@ -5,6 +5,15 @@ from __future__ import annotations
 import math
 from urllib.parse import urlsplit
 
+from .workload_scope import (
+    excluded_source_paths,
+    execution_evidence,
+    report_input_kind,
+    speculative_observations,
+)
+
+PROPOSAL_SELECTION_VERSION = 2
+
 # Display copy for the deterministic experiments. Provider-authored and unrecognized
 # proposals retain their own intervention and validation language.
 TOPICS = {
@@ -122,13 +131,21 @@ def _copy(row):
     )
 
 
-def _measured_observation(entry, baseline_id, artifacts):
-    for o in entry.get("observations") or []:
-        if (
-            o.get("status") != "observed"
-            or o.get("run_id") != baseline_id
-            or (artifacts and o.get("artifact_sha256") not in artifacts)
-        ):
+def _scoped_observations(entry, baseline_id, artifacts):
+    return [
+        row
+        for row in entry.get("observations") or []
+        if row.get("run_id") == baseline_id and (not artifacts or row.get("artifact_sha256") in artifacts)
+    ]
+
+
+def _measured_observation(observations):
+    for o in sorted(
+        observations,
+        key=lambda row: str(row.get("source_field")).endswith("_acceptance"),
+        reverse=True,
+    ):
+        if o.get("status") != "observed":
             continue
         value = o.get("value")
         if o.get("source_field") in {"stats.mtp_acceptance", "stats.dflash_acceptance"} and isinstance(
@@ -147,12 +164,19 @@ def _measured_observation(entry, baseline_id, artifacts):
                     f"The verifier accepted {accepted:,} of {proposed:,} draft tokens across {blocks:,} groups.",
                     o.get("id"),
                 )
+        if (
+            o.get("source_field") in {"stats.mtp_blocks", "stats.dflash_blocks"}
+            and type(value) is int
+            and value > 0
+        ):
+            name = "MTP" if o["source_field"] == "stats.mtp_blocks" else "DFlash"
+            return f"The engine counted {value:,} executed {name} blocks.", o.get("id")
         if o.get("source_field") == "stats.cached_prompt_tokens" and type(value) is int and value >= 0:
             return f"The engine reused {value:,} cached prompt tokens.", o.get("id")
     return None, None
 
 
-def _capture_plan(chosen, location, operation, fact, synthetic):
+def _capture_plan(chosen, location, operation, evidence, synthetic):
     if synthetic:
         return {
             "title": "Measure the proposed operation",
@@ -162,15 +186,14 @@ def _capture_plan(chosen, location, operation, fact, synthetic):
         }
     target = f"the proposed operation at {location}" if location else "the proposed operation"
     if chosen.get("mechanism") == "allocator":
-        anchor = f" Use {location} as the source reference." if location else ""
         return {
-            "title": "Measure cache clearing during generation",
+            "title": "Confirm cache clearing during generation",
             "finding": "This request did not record whether its generation path cleared cached memory or the cost of a clear.",
             "instruction": (
-                "Replay the saved request with the same model, engine revision and settings. Wrap the allocator cache-clear entry "
-                f"point with a monotonic timer or an Instruments signpost.{anchor} From the first output token to completion, "
-                "record the caller, call count, total wall time and live and cached bytes before and after each clear. "
-                "Compare the total with time spent generating tokens. If there are zero calls, skip this change for the saved request."
+                f"Replay the saved request with the same model, engine revision and settings. Count calls to {target} "
+                "from the first output token to completion. Skip the change for this request if there are zero calls. "
+                "If the site runs, record the caller, call count, total wall time and live and cached bytes before "
+                "and after each clear. Compare the total with time spent generating tokens."
             ),
             "operation": operation,
         }
@@ -179,15 +202,16 @@ def _capture_plan(chosen, location, operation, fact, synthetic):
         "decode": "between the first output token and completion",
     }.get(chosen.get("phase"), "during the request")
     return {
-        "title": "Measure the proposed operation",
+        "title": "Confirm the proposed operation runs",
         "finding": (
-            "The baseline recorded activity in this part of the engine. The proposed call still needs its own timing."
-            if fact
-            else "The baseline did not record when the proposed operation ran or how much time it took."
+            "The baseline recorded executed blocks in this part of the engine. The selected operation still needs its own invocation count."
+            if evidence == "mechanism observed"
+            else "The baseline did not establish that the selected operation ran for this request."
         ),
         "instruction": (
-            f"Replay the saved request with the same model, engine revision and settings. Time {target} {phase}. "
-            "Record its caller, call count and total wall time. Compare that time with the measured phase."
+            f"Replay the saved request with the same model, engine revision and settings. Add a call counter or an Instruments signpost at {target}. "
+            f"Record its caller and invocation count {phase}. If it runs, measure its exclusive time against the measured phase. "
+            "Skip the change for this request if there are zero calls."
         ),
         "operation": operation,
     }
@@ -486,7 +510,32 @@ def _experiment_brief(report, chosen, capture, plan, metrics, references):
     return "\n".join(lines)
 
 
-def summarize_result(report):
+def archived_hypothesis(report):
+    signature = (report.get("result_summary") or {}).get("hypothesis_signature")
+    if not signature:
+        return None
+    return next(
+        (
+            row
+            for row in (report.get("analysis") or {}).get("hypotheses") or []
+            if isinstance(row, dict)
+            and row.get("signature") == signature
+            and row.get("status") in {"review only", "proposed"}
+        ),
+        None,
+    )
+
+
+def report_selection(report):
+    """Keep immutable results and recompute the presentation of older reports."""
+    saved = report.get("result_summary") or {}
+    if saved.get("proposal_selection_version") == PROPOSAL_SELECTION_VERSION:
+        return saved
+    previous = archived_hypothesis(report)
+    return summarize_result(report, preferred_signature=(previous or {}).get("signature"))
+
+
+def summarize_result(report, *, preferred_signature=None):
     """Return the same summary for new artifacts and read-only legacy reports."""
     baseline = report.get("baseline") or {}
     analysis = report.get("analysis") or {}
@@ -497,6 +546,10 @@ def summarize_result(report):
     objective = report.get("objective", "decode_tps")
     baseline_metrics = _baseline_metrics(metrics, objective) if completed else []
     synthetic = (report.get("engine") or {}).get("adapter") == "fixture"
+    input_kind = report_input_kind(report)
+    excluded = excluded_source_paths((report.get("engine") or {}).get("adapter"), input_kind)
+    previous = archived_hypothesis(report) or {}
+    old_target_excluded = (previous.get("target") or {}).get("path") in excluded
     observed: list[str] = []
     refs: list[str] = []
     summary: dict = {
@@ -515,6 +568,15 @@ def summarize_result(report):
         "references": [],
         "prior_benchmarks": _prior_benchmarks(report, analysis),
         "benchmark_details_version": BENCHMARK_DETAILS_VERSION,
+        "proposal_selection_version": PROPOSAL_SELECTION_VERSION,
+        "archived_proposal_excluded": old_target_excluded,
+        "workload_notice": (
+            "This request used text. Its original image-encoder target was removed. Run a fresh investigation to verify a new proposal."
+            if old_target_excluded
+            else "Text-only request. Image encoders were excluded from prefill and decode analysis."
+            if excluded
+            else None
+        ),
         "proposal_evidence": None,
         "capture_plan": None,
     }
@@ -550,18 +612,34 @@ def summarize_result(report):
         and h.get("experiment")
         and isinstance(h.get("target"), dict)
         and h["target"].get("id")
+        and h["target"].get("path") not in excluded
     ]
+    inventory = {row.get("mechanism"): row for row in analysis.get("inventory") or []}
+    artifacts = baseline.get("artifacts") or []
+
+    def support(row):
+        target, mechanism = row["target"], row.get("mechanism")
+        observations = _scoped_observations(inventory.get(mechanism, {}), run_id, artifacts)
+        return execution_evidence(target, mechanism, observations)
+
+    candidates = [row for row in candidates if support(row) != "outside measured path"]
     if not candidates:
         return summary
     chosen = max(
-        candidates, key=lambda row: row["rank_score"] if _number(row.get("rank_score")) else float("-inf")
+        candidates,
+        key=lambda row: (
+            bool(preferred_signature and row.get("signature") == preferred_signature),
+            support(row) == "mechanism observed",
+            row["rank_score"] if _number(row.get("rank_score")) else float("-inf"),
+        ),
     )
     target = chosen["target"]
     mechanism = chosen.get("mechanism")
-    entry: dict = next(
-        (item for item in analysis.get("inventory") or [] if item.get("mechanism") == mechanism), {}
-    )
-    fact, obs_id = _measured_observation(entry, run_id, baseline.get("artifacts") or [])
+    entry = inventory.get(mechanism, {})
+    observations = _scoped_observations(entry, run_id, artifacts)
+    if mechanism == "speculation":
+        observations = speculative_observations(target, observations)
+    fact, obs_id = _measured_observation(observations)
     if fact:
         observed.append(fact)
         if obs_id:
@@ -577,7 +655,7 @@ def summarize_result(report):
     )
     if fact and mechanism == "speculation":
         why = (
-            "The verifier ran during this baseline, so the same workload can exercise the proposed change. "
+            "The verifier ran during this baseline. Confirm the selected operation executes on the same request. "
             + source
         )
     elif fact and mechanism == "cache_growth":
@@ -593,11 +671,12 @@ def summarize_result(report):
     else:
         why = source + " Its cost in the baseline still needs measuring."
     metric_label = METRICS.get(objective, ("generation rate", ""))[0]
-    plan = f"{test} Run both versions on the same prompts. Compare {metric_label} and peak memory, and check that the output tokens match."
+    plan = f"Confirm the operation runs on the saved request before comparing a change. {test} If the site contributes measurable time, run both versions on the same prompts. Compare {metric_label} and peak memory, and check that the output tokens match."
     if guidance := chosen.get("prior_benchmark_guidance"):
         plan = f"{plan} {guidance}"
     references = _references(report, chosen, entry)
-    capture = _capture_plan(chosen, place, symbol, fact, synthetic)
+    evidence = support(chosen)
+    capture = _capture_plan(chosen, place, symbol, evidence, synthetic)
     summary.update(
         headline=title,
         proposed=proposal,
@@ -611,8 +690,8 @@ def summarize_result(report):
             "measurement": "Generation measured"
             if _number(metrics.get("decode_tps"))
             else "Baseline measured",
-            "attribution": "Mechanism observed · cost to verify"
-            if fact
+            "attribution": "Mechanism observed · operation to verify"
+            if evidence == "mechanism observed"
             else "Operation and cost to verify",
             "profile_available": bool(
                 not synthetic and (baseline.get("hardware") or {}).get("cpu_sampler") is True

@@ -670,9 +670,10 @@ class Scheduler:
                             ),
                         )
 
-        def measure(case, delta, side, selected_engine=None):
+        def measure(case, delta, side, selected_engine=None, *, selected_profile=None):
             check(True)
             measured_engine = selected_engine or engine
+            measured_profile = selected_profile if selected_profile is not None else runtime_profile
             spec = dict(workload)
             if case == "held-out":
                 spec["prompt"] = spec["held_out_prompt"]
@@ -691,7 +692,7 @@ class Scheduler:
                     ),
                     workdir=scratch,
                     progress=report_progress if live_baseline else None,
-                    **({"runtime_profile": runtime_profile} if runtime_profile else {}),
+                    **({"runtime_profile": measured_profile} if measured_profile else {}),
                 )
             except Exception:
                 check(True)
@@ -707,7 +708,7 @@ class Scheduler:
                     "workload": spec,
                     "hardware": [hardware.get("chip"), hardware.get("arch"), hardware.get("os_build")],
                     "protocol": manifest["protocol"],
-                    **({"runtime_profile": runtime_profile} if runtime_profile else {}),
+                    **({"runtime_profile": measured_profile} if measured_profile else {}),
                 }
             )
             with self.s.transaction() as db:
@@ -758,6 +759,11 @@ class Scheduler:
                 "prompt_tokens": measured.get("prompt_tokens"),
                 "effective_config": measured.get("effective_config", {}),
                 "metric_info": measured.get("metric_info", measured.get("provenance", {})),
+                **(
+                    {"mtp_execution": guided_comparison._mtp_execution(measured)}
+                    if job["kind"] == guided_comparison.SOURCE and target.get("setting")
+                    else {}
+                ),
             }
 
         if job["kind"] == "baseline":

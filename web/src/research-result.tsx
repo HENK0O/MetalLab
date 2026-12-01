@@ -19,6 +19,7 @@ import type { Entry, ObjectData } from "./api";
 import "./research-result.css";
 
 const benchmarkDetailsVersion = 2;
+const proposalSelectionVersion = 2;
 
 function BenchmarkConditions({ conditions }: { conditions: ObjectData[] }) {
   return (
@@ -112,7 +113,10 @@ export function ResearchResult({
   const embedded = object(summary.result_summary);
   const hasEmbedded = Boolean(string(embedded.headline));
   const hasReport = Boolean(item.report_id);
+  const staleProposal =
+    embedded.proposal_selection_version !== proposalSelectionVersion;
   const needsDetails =
+    staleProposal ||
     !Array.isArray(embedded.prior_benchmarks) ||
     !Array.isArray(embedded.baseline_metrics) ||
     !Object.hasOwn(embedded, "experiment_brief") ||
@@ -136,8 +140,11 @@ export function ResearchResult({
         if (!controller.signal.aborted) setLegacy({ path, summary: value });
       })
       .catch(() => {
-        // Older results can still show the title saved with the report.
-        if (!controller.signal.aborted) setLegacy({ path, summary: {} });
+        if (!controller.signal.aborted)
+          setLegacy({
+            path,
+            summary: { headline: "Recommendation unavailable" },
+          });
       });
     return () => controller.abort();
   }, [path, hasReport, hasEmbedded, needsDetails]);
@@ -150,21 +157,9 @@ export function ResearchResult({
   }, [copyStatus]);
 
   const fetched = legacy?.path === path ? legacy.summary : {};
-  const result = hasEmbedded
-    ? {
-        ...fetched,
-        ...embedded,
-        ...(embedded.benchmark_details_version !== benchmarkDetailsVersion &&
-        Array.isArray(fetched.prior_benchmarks)
-          ? {
-              prior_benchmarks: fetched.prior_benchmarks,
-              experiment_brief:
-                fetched.experiment_brief ?? embedded.experiment_brief,
-            }
-          : {}),
-      }
-    : fetched;
-  const ready = hasEmbedded || legacy?.path === path;
+  const result =
+    hasEmbedded && !staleProposal ? { ...embedded, ...fetched } : fetched;
+  const ready = (hasEmbedded && !staleProposal) || legacy?.path === path;
   const partial = item.report_status === "partial" || item.status === "stopped";
   const heading = partial
     ? "Partial optimization report"
@@ -172,10 +167,7 @@ export function ResearchResult({
   const root = apiRoot + path + "/report";
   const filename =
     "metallab-optimization-" + item.id + (partial ? "-partial" : "");
-  const headline = string(
-    result.headline,
-    string(object(list(summary.top_hypotheses)[0]).title),
-  );
+  const headline = string(result.headline);
   const proposed = string(result.proposed);
   const why = string(result.why);
   const how = string(result.how_to_test);
@@ -184,6 +176,7 @@ export function ResearchResult({
   const capture = object(result.capture_plan);
   const captureTitle = string(capture.title);
   const operation = string(capture.operation);
+  const workloadNotice = string(result.workload_notice);
   const baselineLabel = string(result.baseline_label, "Measured baseline");
   const metrics = list(result.baseline_metrics)
     .map(object)
@@ -238,7 +231,9 @@ export function ResearchResult({
           {hasReport && (
             <a className="secondary" href={root} download={filename + ".md"}>
               <Download size={16} aria-hidden />
-              Download Markdown report
+              {result.archived_proposal_excluded === true
+                ? "Download original Markdown report"
+                : "Download Markdown report"}
             </a>
           )}
         </div>
@@ -273,7 +268,7 @@ export function ResearchResult({
               className="optimization-recommendation"
               aria-label="Recommendation"
             >
-              {(proposed || (!hasEmbedded && !string(result.headline))) && (
+              {proposed && (
                 <p className="optimization-label optimization-label-proposed">
                   Proposed
                 </p>
@@ -287,7 +282,7 @@ export function ResearchResult({
                   )}
                 </p>
               )}
-              {proposed && proposed !== headline && <p>{proposed}</p>}
+              {workloadNotice && <p className="note">{workloadNotice}</p>}
               {why && <p>{why}</p>}
               {captureTitle && (
                 <div className="optimization-test-plan">
@@ -296,6 +291,7 @@ export function ResearchResult({
                   <p>{string(capture.instruction)}</p>
                 </div>
               )}
+              {proposed && proposed !== headline && <p>{proposed}</p>}
               {profilesLink &&
                 proposed &&
                 baselineLabel !== "Simulated baseline" && (
@@ -323,7 +319,7 @@ export function ResearchResult({
                           )}
                           .
                           {captureTitle &&
-                            " Use the timed capture above for call counts and duration."}
+                            " Use the capture above for exact call counts."}
                         </p>
                       </ActionForm>
                     )}
@@ -378,7 +374,9 @@ export function ResearchResult({
           )}
         </div>
       )}
-      {hasReport && <ReportVerification path={path} hasProposal={!!proposed} />}
+      {hasReport && ready && (
+        <ReportVerification path={path} hasProposal={!!proposed} />
+      )}
       {benchmarks.length > 0 && (
         <details className="disclosure benchmark-history">
           <summary>

@@ -458,12 +458,16 @@ test("the first-screen demo leaves the real workspace unchanged", async ({
   const demo = page.getByRole("button", { name: "Try the demo" });
   await demo.click();
   const dialog = page.getByRole("dialog", { name: "Demo comparison" });
-  await expect(dialog).toContainText("Validated improvement in the fixture");
+  await expect(dialog).toContainText("Inconclusive");
+  await expect(dialog).toContainText("Output matched across all 16 pairs");
   await expect(
-    dialog.getByRole("table", { name: "Synthetic paired measurements" }),
-  ).toContainText("35.84 tok/s");
+    dialog.getByRole("table", { name: "Native paired measurements" }),
+  ).toContainText("+10.51%");
   await dialog.getByText("Conditions and guardrails", { exact: true }).click();
-  await expect(dialog).toContainText("2,048 to 512 tokens");
+  await expect(dialog).toContainText("Battery Power");
+  await expect(
+    dialog.getByRole("link", { name: "Download anonymized measurements" }),
+  ).toHaveAttribute("href", "/api/v1/demo/comparison?download=true");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   expect(fixtureWrites).toBe(0);
@@ -681,11 +685,23 @@ test("research shows confirmed stage counts and saves a partial report on reques
     "# Compare verifier dispatch\n\nBaseline and validation.";
   let imported = false;
   let guidedState = "idle";
+  let guidedMode = "confirmation";
+  let checkPassed = false;
+  let confirmationComplete = false;
+  let candidateRegistered = false;
+  let guidedSetting: { key: string; value: number } | null = null;
   const reference = { id: "reference", name: "MLXL3", commit: "a".repeat(40) };
   const variant = {
     id: "variant",
     name: "Grouped verifier",
     commit: "b".repeat(40),
+  };
+  const incompatible = {
+    id: "incompatible-build",
+    name: "Different bridge build",
+    commit: "c".repeat(40),
+    compatible: false,
+    reasons: ["Native bridge protocol 2. Expected protocol 1."],
   };
   const comparison = {
     id: "recorded-comparison",
@@ -785,6 +801,7 @@ test("research shows confirmed stage counts and saves a partial report on reques
         },
         baseline_id: "run-verified",
         benchmark_details_version: 2,
+        proposal_selection_version: 2,
         baseline_metrics: [
           { label: "Decode throughput", value: 52.12, unit: "tok/s" },
         ],
@@ -895,45 +912,104 @@ test("research shows confirmed stage counts and saves a partial report on reques
       }
     },
   );
+  await page.route("**/api/v1/engines", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({
+      adapter: "mlxl3",
+      path: "/tmp/variant-checkout",
+      revision: "HEAD",
+      executable: "/tmp/variant-mlxl3",
+    });
+    candidateRegistered = true;
+    await route.fulfill({ json: incompatible });
+  });
   await page.route(
     "**/investigations/research-progress/verification/guided",
     async (route) => {
       if (route.request().method() === "POST") {
-        expect(route.request().postDataJSON()).toEqual({
-          candidate_engine_id: variant.id,
-        });
+        const body = route.request().postDataJSON();
+        guidedMode = body.mode;
+        guidedSetting = body.setting ?? null;
+        if (guidedSetting) {
+          expect(body).toEqual({
+            mode: "check",
+            setting: { key: "mtp_depth", value: 2 },
+          });
+        } else {
+          expect(body).toEqual({
+            mode: guidedMode,
+            candidate_engine_id: variant.id,
+          });
+        }
         guidedState = "running";
       }
+      const isCheck = guidedMode === "check";
       await route.fulfill({
         json: {
           available: true,
           reference,
           candidates: [variant],
-          comparison:
-            guidedState === "completed"
-              ? {
-                  ...comparison,
-                  id: "guided-comparison",
-                  candidate: variant,
-                  artifact_ids: ["raw-local-evidence"],
-                  raw_artifact_id: "raw-local-evidence",
-                  sample_provenance: {
-                    hashes_verified: 32,
-                    hashes_reported: 0,
-                  },
-                }
-              : null,
+          builds: [
+            {
+              ...variant,
+              compatible: true,
+              reasons: ["Native bridge and dependencies match."],
+              changes: {
+                paths: ["native/src/qwen35.rs"],
+                total: 1,
+                proposal_path: "native/src/inkling2.rs",
+                touches_proposal: false,
+              },
+            },
+            ...(candidateRegistered ? [incompatible] : []),
+          ],
+          estimate: {
+            full: { loads: 36, seconds: 240 },
+            check: { loads: 4, seconds: 28 },
+            based_on: "Estimate uses the saved model load and request time.",
+          },
+          settings: { key: "mtp_depth", current: 3, values: [1, 2] },
+          check: checkPassed
+            ? {
+                state: "passed",
+                message: "Both builds loaded and produced identical output.",
+                candidate: variant,
+                cases: [
+                  { case: "primary", state: "passed" },
+                  { case: "held-out", state: "passed" },
+                ],
+                raw_artifact_id: "raw-check-evidence",
+              }
+            : null,
+          comparison: confirmationComplete
+            ? {
+                ...comparison,
+                id: "guided-comparison",
+                candidate: variant,
+                artifact_ids: ["raw-local-evidence"],
+                raw_artifact_id: "raw-local-evidence",
+                sample_provenance: {
+                  hashes_verified: 32,
+                  hashes_reported: 0,
+                },
+              }
+            : null,
           job:
             guidedState === "idle"
               ? null
               : {
                   id: "guided-job",
                   state: guidedState,
+                  mode: guidedMode,
+                  candidate: guidedSetting
+                    ? { ...reference, name: "MTP depth 2" }
+                    : variant,
+                  setting: guidedSetting,
                   raw_artifact_id:
                     guidedState === "cancelled" ? "raw-partial-evidence" : null,
                   progress: {
-                    completed: 3,
-                    total: 16,
+                    completed: isCheck ? 2 : 3,
+                    total: isCheck ? 4 : 16,
                     message: "Measuring the candidate",
                   },
                 },
@@ -1054,8 +1130,70 @@ test("research shows confirmed stage counts and saves a partial report on reques
   expect((await received).suggestedFilename()).toMatch(/-partial\.md$/);
   await page.getByText("Verify this proposal", { exact: true }).click();
   await expect(
-    page.getByText("Grouped verifier", { exact: true }),
+    page.getByText(/^Candidate engine Grouped verifier/),
   ).toBeVisible();
+  await expect(
+    page
+      .getByRole("paragraph")
+      .filter({ hasText: /36 model loads · about 4 min/ }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("paragraph")
+      .filter({ hasText: /4 model loads · about 28 seconds/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      /Proposed file native\/src\/inkling2\.rs is absent from this diff/,
+    ),
+  ).toBeVisible();
+  await page.getByText("1 changed file", { exact: true }).click();
+  await expect(
+    page.getByText("native/src/qwen35.rs", { exact: true }),
+  ).toBeVisible();
+  const register = page.getByText("Register a candidate build", {
+    exact: true,
+  });
+  await register.click();
+  const registration = register.locator("..");
+  await registration
+    .getByLabel("Local checkout path")
+    .fill("/tmp/variant-checkout");
+  await registration
+    .getByLabel("MLXL3 executable path")
+    .fill("/tmp/variant-mlxl3");
+  await registration
+    .getByRole("button", { name: "Register MLXL3 build" })
+    .click();
+  await expect(
+    page.getByText("Registered builds (2)", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Compatible", { exact: true })).toBeVisible();
+  await expect(page.getByText("Incompatible", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Native bridge protocol 2. Expected protocol 1."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Run quick check" }).click();
+  await expect(
+    page.getByRole("progressbar", {
+      name: "Quick check model loads completed",
+    }),
+  ).toHaveAttribute("value", "2");
+  await expect(page.getByText("2 of 4 model loads completed")).toBeVisible();
+  guidedState = "completed";
+  checkPassed = true;
+  await expect(
+    page.getByRole("heading", { name: "Quick check result" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Primary prompt passed · Held-out prompt passed"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Download quick check evidence" }),
+  ).toHaveAttribute("href", /\/artifacts\/raw-check-evidence$/);
+  await expect(
+    page.getByRole("heading", { name: "Paired benchmark result" }),
+  ).toBeHidden();
   await page.getByRole("button", { name: "Run paired benchmark" }).click();
   await expect(
     page.getByRole("progressbar", { name: "Benchmark pairs completed" }),
@@ -1103,6 +1241,7 @@ test("research shows confirmed stage counts and saves a partial report on reques
   await page.getByRole("button", { name: "Run paired benchmark" }).click();
   await expect(page.getByText("3 of 16 pairs completed")).toBeVisible();
   guidedState = "completed";
+  confirmationComplete = true;
   await expect(
     page.getByRole("heading", { name: "Paired benchmark result" }),
   ).toBeVisible();
@@ -1115,6 +1254,15 @@ test("research shows confirmed stage counts and saves a partial report on reques
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  const advanced = page.getByText(
+    "Advanced · compare settings on the same build",
+    { exact: true },
+  );
+  await advanced.click();
+  const settings = advanced.locator("..");
+  await settings.getByLabel("Candidate MTP depth").selectOption("2");
+  await settings.getByRole("button", { name: "Run quick check" }).click();
+  await expect(page.getByText("Candidate MTP depth 2")).toBeVisible();
 });
 
 test("discovers models once and remembers a compatible selection", async ({

@@ -19,6 +19,8 @@ def analyzed(tmp_path):
         "native/src/linear.rs": "pub fn qmv_decode(a: &[f32]) {\n    let scratch = Vec::with_capacity(a.len());\n    if a.len() == 32 { qmv_tile(a); }\n}\n",
         "native/src/main.rs": "fn counters() {\n    mtp_blocks: mtp_session.as_ref().map(|s| s.blocks),\n}\n",
         "native/src/spec.rs": "fn verify_tokens() {\n    speculative_generate_step();\n}\n",
+        "native/src/inkling2_vision.rs": "fn image_transformer() {\n    let x = scaled_dot_product_attention(q, k);\n    x.eval();\n}\n",
+        "native/src/ling.rs": "fn other_text_model() {\n    let x = scaled_dot_product_attention(q, k);\n    x.eval();\n}\n",
         "native/src/dispatch.rs": "fn generate_one(x: &[f32]) {\n    qmv_decode(x);\n}\nfn qmv_tile(x: &[f32]) {\n    consume_tile(x);\n}\n",
         "native/src/tests_qmv.rs": "fn qmv_controls() {\n    qmv_decode(&[]);\n}\n",
         "docs/measurements/before/native/linear.rs": "fn archived_qmv() { qmv_old(); }\n",
@@ -328,7 +330,47 @@ def test_high_acceptance_prefers_common_width_and_keeps_rejection_controls(analy
     idea = next(h for h in report["hypotheses"] if h["mechanism"] == "speculation")
     assert "45 of 46" in idea["reason"] and "dominant verification width" in idea["experiment"]
     assert "partial acceptance" in idea["validation"]
+    assert report["hypotheses"][0] == idea
+    assert idea["execution_evidence"] == "mechanism observed"
     assert _outcome("No regression was seen for QMV.") != "historical negative"
+
+
+@pytest.mark.parametrize("depth", ["standard", "deep"])
+def test_text_workload_filters_vision_anchors_before_proposing_changes(analyzed, depth):
+    db, snap, scope, sample = analyzed
+    path = "native/src/inkling2_vision.rs"
+    scope.update(architecture="inkling2_loop", input_kind="image")
+    image = analyze_repository(db, snap, scope=scope, measurement=sample, depth=depth)
+    assert any(h["target"]["path"] == path for h in image["hypotheses"])
+
+    scope["input_kind"] = "text"
+    text = analyze_repository(db, snap, scope=scope, measurement=sample, depth=depth)
+    assert path in {row["path"] for row in text["workload_exclusions"]}
+    assert text["hypotheses"]
+    assert all(h["target"]["path"] != path for h in text["hypotheses"])
+    assert all(a["path"] != path for i in text["inventory"] for a in i["anchors"])
+    assert all(h["target"]["path"] != "native/src/ling.rs" for h in text["hypotheses"])
+
+
+def test_provider_never_receives_an_excluded_legacy_anchor(analyzed, monkeypatch):
+    db, snap, scope, sample = analyzed
+    scope.update(architecture="inkling2_loop", input_kind="image")
+    report = analyze_repository(db, snap, scope=scope, measurement=sample, depth="deep")
+    image_targets = {
+        row["target"]["id"]
+        for row in report["hypotheses"]
+        if row["target"]["path"] == "native/src/inkling2_vision.rs"
+    }
+    assert image_targets
+
+    def pretend_provider(conn, method, url, body, cap):
+        payload = json.loads(json.loads(body)["messages"][1]["content"])
+        assert not image_targets.intersection(row["id"] for row in payload["targets"])
+        return '{"choices":[{"message":{"content":"{\\"hypotheses\\":[]}"}}]}'
+
+    report["scope"]["input_kind"] = "text"
+    monkeypatch.setattr(connectors, "_read", pretend_provider)
+    assert suggest_hypotheses(report, endpoint="http://127.0.0.1:8000", model="local", enabled=True) == []
 
 
 def test_deep_traces_immutable_functions_and_reports_useful_independent_checkpoints(analyzed):

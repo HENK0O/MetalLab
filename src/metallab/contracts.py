@@ -166,3 +166,7 @@ class ProfileInput(Input):
 
 class Cleanup(Input):
     confirm: bool = False
+
+
+class SnapshotCleanup(Cleanup):
+    preview_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

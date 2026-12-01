@@ -1,0 +1,927 @@
+{
+  "schema": "metallab.demonstration.native.v1",
+  "model": "Qwen3.6-35B-A3B",
+  "engine": "MLXL3",
+  "chip": "Apple M5",
+  "conditions": {
+    "model_state": "fresh process",
+    "power": "Battery Power",
+    "protocol": "One warm-up per arm and prompt, then alternating AB and BA within each prompt."
+  },
+  "decision": {
+    "version": 1,
+    "phase": "confirmation",
+    "plan": {
+      "metric": "decode_tps",
+      "direction": "higher",
+      "minimum_effect_pct": 5.0,
+      "max_ttft_increase_pct": 3.0,
+      "max_memory_increase_pct": 2.0,
+      "max_peak_memory_bytes": null,
+      "min_pairs": 8,
+      "required_cases": [
+        "primary",
+        "held-out"
+      ],
+      "held_out_cases": [
+        "held-out"
+      ],
+      "seed": 1701
+    },
+    "metric": "decode_tps",
+    "direction": "higher",
+    "unit": "tokens/s",
+    "verdict": "inconclusive",
+    "reasons": [
+      "The paired evidence does not resolve the practical effect and guardrail thresholds."
+    ],
+    "cases": [
+      {
+        "case": "held-out",
+        "valid_pairs": 8,
+        "invalid_pairs": [],
+        "objective": {
+          "n": 8,
+          "baseline": 78.7698938958259,
+          "candidate": 77.91955761857739,
+          "absolute_change": -0.026914214226614774,
+          "effect_pct": 0.009341400032626374,
+          "interval_pct": [
+            -6.893002200798786,
+            3.5342137859861427
+          ],
+          "paired_effects_pct": [
+            3.5342137859861427,
+            -1.1304290787119988,
+            0.4698403994397894,
+            -6.893002200798786,
+            -0.45115759937453664,
+            2.306631875539293,
+            -8.90344503636097,
+            13.447044254462428
+          ]
+        },
+        "unit": "tokens/s",
+        "guards": {
+          "peak_memory_bytes": {
+            "allowed_increase_pct": 2.0,
+            "samples": {
+              "n": 8,
+              "baseline": 12800385920.0,
+              "candidate": 12800386208.0,
+              "absolute_change": 128.0,
+              "effect_pct": 9.999698324726075e-07,
+              "interval_pct": [
+                -2.4999246897687207e-07,
+                3.2499020154542343e-06
+              ],
+              "paired_effects_pct": [
+                2.249932164545239e-06,
+                2.499924696018344e-07,
+                -2.4999246897687207e-07,
+                4.499864430334375e-06,
+                -2.499924514779276e-07,
+                4.24987186636323e-06,
+                -3.999879233646239e-06,
+                1.7499471953433806e-06
+              ]
+            },
+            "unit": "bytes"
+          },
+          "ttft_ms": {
+            "allowed_increase_pct": 3.0,
+            "samples": {
+              "n": 8,
+              "baseline": 4453.725021,
+              "candidate": 4498.5313965,
+              "absolute_change": -3.481667500000185,
+              "effect_pct": -0.07118048111456102,
+              "interval_pct": [
+                -0.9769055146655637,
+                2.37166275067485
+              ],
+              "paired_effects_pct": [
+                -0.9118974627708356,
+                3.0424950822653782,
+                -0.1719715602292019,
+                2.37166275067485,
+                -1.2229610711226202,
+                -0.9769055146655637,
+                1.6475834787427965,
+                0.029610598000079872
+              ]
+            },
+            "unit": "ms"
+          }
+        },
+        "quality": "passed",
+        "held_out": true
+      },
+      {
+        "case": "primary",
+        "valid_pairs": 8,
+        "invalid_pairs": [],
+        "objective": {
+          "n": 8,
+          "baseline": 62.78092107230651,
+          "candidate": 67.04675415279365,
+          "absolute_change": 7.105894803835454,
+          "effect_pct": 10.510646823908608,
+          "interval_pct": [
+            -13.10019950892081,
+            20.277818946690555
+          ],
+          "paired_effects_pct": [
+            8.478513224367992,
+            12.542780423449226,
+            17.923019598559712,
+            7.503153933809897,
+            23.65826512057452,
+            20.277818946690555,
+            -19.200972683481258,
+            -13.10019950892081
+          ]
+        },
+        "unit": "tokens/s",
+        "guards": {
+          "peak_memory_bytes": {
+            "allowed_increase_pct": 2.0,
+            "samples": {
+              "n": 8,
+              "baseline": 12794966272.0,
+              "candidate": 12794949632.0,
+              "absolute_change": -24960.0,
+              "effect_pct": -0.00019507654476245647,
+              "interval_pct": [
+                -0.0005122007827068211,
+                0.0010244159948471876
+              ],
+              "paired_effects_pct": [
+                -0.0005096985033563784,
+                0.00013030124487358388,
+                -0.0001285505557198007,
+                -0.00026160253380511225,
+                0.0010244159948471876,
+                0.015295407774427831,
+                -0.0005142022074470675,
+                -0.0005122007827068211
+              ]
+            },
+            "unit": "bytes"
+          },
+          "ttft_ms": {
+            "allowed_increase_pct": 3.0,
+            "samples": {
+              "n": 8,
+              "baseline": 5781.2092295,
+              "candidate": 5609.801688,
+              "absolute_change": -168.32258399999955,
+              "effect_pct": -2.4732187070642104,
+              "interval_pct": [
+                -9.115075812498814,
+                2.0542355961896495
+              ],
+              "paired_effects_pct": [
+                -14.508263917941544,
+                1.7697048825826869,
+                -7.47491822749237,
+                2.0542355961896495,
+                4.349275150770664,
+                -9.115075812498814,
+                -2.181382862762975,
+                -2.765054551365446
+              ]
+            },
+            "unit": "ms"
+          }
+        },
+        "quality": "passed",
+        "held_out": false
+      }
+    ],
+    "quality": "passed",
+    "uncertainty": "95% percentile interval, 1000 seeded paired bootstrap resamples of the median percent effect."
+  },
+  "pairs": [
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "01-baseline",
+        "metrics": {
+          "decode_tps": 72.90740877955764,
+          "load_ms": 3973.151709,
+          "peak_memory_bytes": 12795015008,
+          "prefill_tps": 14.961558951093213,
+          "total_ms": 6176.6085,
+          "ttft_ms": 5860.836209
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "52452f87e12591549360e3d8427dad0c6dd1a3101a18b1e8f0562bb4fa4d96fe"
+      },
+      "candidate": {
+        "run_id": "01-candidate",
+        "metrics": {
+          "decode_tps": 79.08887307447647,
+          "load_ms": 3642.879375,
+          "peak_memory_bytes": 12794949792,
+          "prefill_tps": 15.933646752783408,
+          "total_ms": 5301.449541,
+          "ttft_ms": 5010.530624
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "ae5f9de06c2233b94f547b78ba282a774afcdea7d7051f49de930273e31eaa98"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "02-baseline",
+        "metrics": {
+          "decode_tps": 64.0234863534649,
+          "load_ms": 3627.360333,
+          "peak_memory_bytes": 12794966016,
+          "prefill_tps": 15.569102300663372,
+          "total_ms": 5537.768375,
+          "ttft_ms": 5178.401207
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "2b507b8f5ffe60866eb6b6beef3acc430f1b7e621c66df37ce0414f8386018bc"
+      },
+      "candidate": {
+        "run_id": "02-candidate",
+        "metrics": {
+          "decode_tps": 72.05381166621699,
+          "load_ms": 3595.867542,
+          "peak_memory_bytes": 12794982688,
+          "prefill_tps": 17.67281039534501,
+          "total_ms": 5589.265959,
+          "ttft_ms": 5270.043626
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "9d01c35054f5ec4fabd794f705e334d68db6548dbba2f23ecc0846e25e4eed82"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "03-baseline",
+        "metrics": {
+          "decode_tps": 63.57542671549997,
+          "load_ms": 3599.433375,
+          "peak_memory_bytes": 12794966080,
+          "prefill_tps": 14.060792546952442,
+          "total_ms": 5850.3445,
+          "ttft_ms": 5488.552791
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "330eec0832ec7725b51b63ebad63ead8ad77c4459012ebc298deb23c2332d44b"
+      },
+      "candidate": {
+        "run_id": "03-candidate",
+        "metrics": {
+          "decode_tps": 74.970062905587,
+          "load_ms": 3630.73425,
+          "peak_memory_bytes": 12794949632,
+          "prefill_tps": 16.377218122678958,
+          "total_ms": 5385.1849999999995,
+          "ttft_ms": 5078.287958
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "59ace6f877590306a4c59712e0f923fcedac911a3f8477e32e937fa6a684f3de"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "04-baseline",
+        "metrics": {
+          "decode_tps": 72.87226837905934,
+          "load_ms": 3543.1475,
+          "peak_memory_bytes": 12794983104,
+          "prefill_tps": 17.436470515339252,
+          "total_ms": 5236.558417,
+          "ttft_ms": 4920.832751
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "26f594b1277f8be7c395f8308e0855c174f78494487bdfb34f350515be1b8f0e"
+      },
+      "candidate": {
+        "run_id": "04-candidate",
+        "metrics": {
+          "decode_tps": 78.33998685059923,
+          "load_ms": 3573.579708,
+          "peak_memory_bytes": 12794949632,
+          "prefill_tps": 17.731911808211876,
+          "total_ms": 5315.524917000001,
+          "ttft_ms": 5021.918249
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "22377d21033463c6400d4cf3617b7f10bcf5cdb471168dfb6677551126e7c2f3"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "05-baseline",
+        "metrics": {
+          "decode_tps": 50.17027901764412,
+          "load_ms": 3579.721042,
+          "peak_memory_bytes": 12794802176,
+          "prefill_tps": 11.537375807730237,
+          "total_ms": 6160.0442920000005,
+          "ttft_ms": 5701.5822499999995
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "cd7ad364bafbf34b39474bf32679bf4a64b7eff0f0e5e48e2397ad0b47117f55"
+      },
+      "candidate": {
+        "run_id": "05-candidate",
+        "metrics": {
+          "decode_tps": 62.039696639370334,
+          "load_ms": 3873.961459,
+          "peak_memory_bytes": 12794933248,
+          "prefill_tps": 12.47276919947259,
+          "total_ms": 6320.419333,
+          "ttft_ms": 5949.55975
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "379947a18bbf1ee2d7d96785ffd85b18cc1b3006fedab20705b983ce38a32ac2"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "06-baseline",
+        "metrics": {
+          "decode_tps": 48.8619979078652,
+          "load_ms": 4118.6720829999995,
+          "peak_memory_bytes": 12793042388,
+          "prefill_tps": 9.562637530528583,
+          "total_ms": 7057.038750000001,
+          "ttft_ms": 6586.174875
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "13cc4fd80f40a1dceca880d6cd372b584c74a8ecc893a2d4a9cc556b006d4cf9"
+      },
+      "candidate": {
+        "run_id": "06-candidate",
+        "metrics": {
+          "decode_tps": 58.770145377357835,
+          "load_ms": 3867.3775,
+          "peak_memory_bytes": 12794999136,
+          "prefill_tps": 14.3022985115116,
+          "total_ms": 6377.222041999999,
+          "ttft_ms": 5985.840042000001
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "8d5f505568259fa3838b67be791e5deac17d6f329582d84551650a78d6e6734d"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "07-baseline",
+        "metrics": {
+          "decode_tps": 58.31530260095759,
+          "load_ms": 4335.856542,
+          "peak_memory_bytes": 12794966464,
+          "prefill_tps": 11.903312239056236,
+          "total_ms": 7149.924666999999,
+          "ttft_ms": 6755.4873339999995
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "ca8e229fc4f5cc3d5fa05f30bb0948ad682a3ebd4f75ad15093fc582f0a3994a"
+      },
+      "candidate": {
+        "run_id": "07-candidate",
+        "metrics": {
+          "decode_tps": 47.118197278258286,
+          "load_ms": 3853.079625,
+          "peak_memory_bytes": 12794900672,
+          "prefill_tps": 8.846596883725784,
+          "total_ms": 7096.382792,
+          "ttft_ms": 6608.124291
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "674949e22e070993ffd29200c5c5cbe494dbdb1beebe48626dbcfb41e68209e3"
+      }
+    },
+    {
+      "case": "primary",
+      "held_out": false,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "primary",
+      "baseline": {
+        "run_id": "08-baseline",
+        "metrics": {
+          "decode_tps": 61.986415429113045,
+          "load_ms": 4042.5718330000004,
+          "peak_memory_bytes": 12794982400,
+          "prefill_tps": 12.173314658558294,
+          "total_ms": 7216.7152080000005,
+          "ttft_ms": 6845.511417
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "c29ce40ca062708bd2536ae9f085c1118a2c29a92724dafb0a57916d155ad2af"
+      },
+      "candidate": {
+        "run_id": "08-candidate",
+        "metrics": {
+          "decode_tps": 53.866071339470764,
+          "load_ms": 4709.487708000001,
+          "peak_memory_bytes": 12794916864,
+          "prefill_tps": 12.519370718816795,
+          "total_ms": 7083.247792,
+          "ttft_ms": 6656.229292
+        },
+        "prompt_tokens": 23,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "bfb9342f7001d963",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "3c62445134af36941cd122915566345b04dfc865c3761189492b6918166a6509"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "09-baseline",
+        "metrics": {
+          "decode_tps": 65.83504599866039,
+          "load_ms": 3764.1013340000004,
+          "peak_memory_bytes": 12800385920,
+          "prefill_tps": 12.820956381126685,
+          "total_ms": 5327.414958,
+          "ttft_ms": 4977.935332999999
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "dd5b1b70586739842d57a61b0edcf1cae05952ee57ee6e6d50333c9838c61a87"
+      },
+      "candidate": {
+        "run_id": "09-candidate",
+        "metrics": {
+          "decode_tps": 68.16179727035536,
+          "load_ms": 3602.6737089999997,
+          "peak_memory_bytes": 12800386208,
+          "prefill_tps": 12.804076422663606,
+          "total_ms": 5270.085209000001,
+          "ttft_ms": 4932.5416669999995
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "7bf87dca8500142f712c93119cc5e4a89648a919c3bb2471adb9a4dc36f2b092"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "10-baseline",
+        "metrics": {
+          "decode_tps": 65.98617231069589,
+          "load_ms": 3591.025959,
+          "peak_memory_bytes": 12800385568,
+          "prefill_tps": 14.07696754905731,
+          "total_ms": 5154.132583,
+          "ttft_ms": 4805.433667
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "69fd31121772e4420036ed805ec1e1f04407c172634b5e87d8c27e694731b516"
+      },
+      "candidate": {
+        "run_id": "10-candidate",
+        "metrics": {
+          "decode_tps": 65.24024543096678,
+          "load_ms": 3687.896416,
+          "peak_memory_bytes": 12800385600,
+          "prefill_tps": 13.07196452883978,
+          "total_ms": 5304.2026670000005,
+          "ttft_ms": 4951.63875
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "c18a7f1937bad787cc2eea630aa9e84bfad9047c7acaf5fef1ab2d522042b385"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "11-baseline",
+        "metrics": {
+          "decode_tps": 73.46858926170704,
+          "load_ms": 3906.297625,
+          "peak_memory_bytes": 12800385600,
+          "prefill_tps": 14.850289976938905,
+          "total_ms": 5117.0680839999995,
+          "ttft_ms": 4803.992584
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "1d953225ef430b6a220fd0f0560d68c167e7336322a3ee46ca1130e1efb55519"
+      },
+      "candidate": {
+        "run_id": "11-candidate",
+        "metrics": {
+          "decode_tps": 73.81377437495702,
+          "load_ms": 3891.380792,
+          "peak_memory_bytes": 12800385568,
+          "prefill_tps": 13.797795538381358,
+          "total_ms": 5107.438208,
+          "ttft_ms": 4795.731083
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "6acfeaa4cf2579f4dc1f7eeb6fd4abe5e87a40209c5580cfbdee19d1bbcc87fc"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "12-baseline",
+        "metrics": {
+          "decode_tps": 80.37678062700958,
+          "load_ms": 3505.37525,
+          "peak_memory_bytes": 12800385632,
+          "prefill_tps": 15.20699063284085,
+          "total_ms": 4749.03825,
+          "ttft_ms": 4462.79025
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "b96f281aca8e256d5d38fd8ca1b3dda0edab0c8a9b1923d6c84dcaacfd0052e6"
+      },
+      "candidate": {
+        "run_id": "12-candidate",
+        "metrics": {
+          "decode_tps": 74.8364073694586,
+          "load_ms": 3462.688291,
+          "peak_memory_bytes": 12800386208,
+          "prefill_tps": 15.708574525404691,
+          "total_ms": 4875.986667,
+          "ttft_ms": 4568.632583999999
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "4be9151e11be28ef499e31a6a232ae7eaffee0853ef0363d44284bbc46a3a13f"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "13-baseline",
+        "metrics": {
+          "decode_tps": 88.44216350481194,
+          "load_ms": 3506.465042,
+          "peak_memory_bytes": 12800386496,
+          "prefill_tps": 15.499843747898689,
+          "total_ms": 4704.73075,
+          "ttft_ms": 4444.659792
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "ab0f0b3fd93e186a579c7144658beef718653f46a1da685bc35b02b68da77ebb"
+      },
+      "candidate": {
+        "run_id": "13-candidate",
+        "metrics": {
+          "decode_tps": 88.04314996310873,
+          "load_ms": 3371.98225,
+          "peak_memory_bytes": 12800386464,
+          "prefill_tps": 15.865303572668049,
+          "total_ms": 4651.654375,
+          "ttft_ms": 4390.303333000001
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "52f06d8c3b8b1f2a2607bcba757e99b05d49db1c888d0eec73cb84181cf47b73"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "14-baseline",
+        "metrics": {
+          "decode_tps": 85.9195722275188,
+          "load_ms": 3401.46075,
+          "peak_memory_bytes": 12800385920,
+          "prefill_tps": 15.884019865183129,
+          "total_ms": 4692.285833999999,
+          "ttft_ms": 4424.498209
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "2f705366bdc20baf10b5a9c2ec4092df6d0d1ee06a25fd95fc87e50d6646c3bf"
+      },
+      "candidate": {
+        "run_id": "14-candidate",
+        "metrics": {
+          "decode_tps": 87.90142046784575,
+          "load_ms": 3401.766083,
+          "peak_memory_bytes": 12800386464,
+          "prefill_tps": 15.969297616277036,
+          "total_ms": 4642.948958,
+          "ttft_ms": 4381.275042
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "95f81b2b4f7e4e1ca98d01e5cff0849cf64b62014875ef052d6fdf108b323901"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "15-baseline",
+        "metrics": {
+          "decode_tps": 88.91961710300485,
+          "load_ms": 3367.0861250000003,
+          "peak_memory_bytes": 12800386464,
+          "prefill_tps": 16.47234747060443,
+          "total_ms": 4615.325709000001,
+          "ttft_ms": 4356.650751
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "461ea7a4600f9807ee4632eccb171b6f395410b790ef6c78bbcd324b0217b554"
+      },
+      "candidate": {
+        "run_id": "15-candidate",
+        "metrics": {
+          "decode_tps": 81.00270786769619,
+          "load_ms": 3409.829208,
+          "peak_memory_bytes": 12800385952,
+          "prefill_tps": 15.864094475079755,
+          "total_ms": 4712.410791,
+          "ttft_ms": 4428.430209
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "07ce0740202e631a1eae15fec33060c9c8d4c0ea266b9bac64edb1dc8146a562"
+      }
+    },
+    {
+      "case": "held-out",
+      "held_out": true,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "identity": "held-out",
+      "baseline": {
+        "run_id": "16-baseline",
+        "metrics": {
+          "decode_tps": 77.16300716464221,
+          "load_ms": 3395.375708,
+          "peak_memory_bytes": 12800386240,
+          "prefill_tps": 16.795751767119576,
+          "total_ms": 4682.325792000001,
+          "ttft_ms": 4384.126251
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "1409e5eea5ba48ab640662a691fde9807dc339b32d18a39b82412a80f9abc4e0"
+      },
+      "candidate": {
+        "run_id": "16-candidate",
+        "metrics": {
+          "decode_tps": 87.53915088614566,
+          "load_ms": 3424.19075,
+          "peak_memory_bytes": 12800386464,
+          "prefill_tps": 16.335372892721885,
+          "total_ms": 4648.1810000000005,
+          "ttft_ms": 4385.424416999999
+        },
+        "prompt_tokens": 17,
+        "quality": {
+          "generated_tokens": 24,
+          "ordered_token_digest": "00b385eb915309a5",
+          "stop_reason": "length"
+        },
+        "artifact_sha256": "1990e4efc2c59d602c41b78c2e71fa374f7414b0c6fa10e5d3399697f3e2863c"
+      }
+    }
+  ]
+}

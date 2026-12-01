@@ -126,7 +126,7 @@ def _scope(store, db, investigation):
     if proposal and report_selection(report).get("hypothesis_signature") != summary["hypothesis_signature"]:
         return (
             None,
-            "The original proposal is outside the saved request. Run a fresh investigation to verify a new proposal.",
+            "The original proposal is outside the saved request. Reanalyze the saved measurement from the report to verify a new proposal.",
         )
     engine = store.get(db, run["engine_id"], "engines")
     model = store.get(db, run["model_id"], "models")

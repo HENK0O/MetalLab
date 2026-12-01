@@ -715,6 +715,7 @@ function Investigation({
     state === "completed" &&
     run?.status === "completed" &&
     run.fixture !== true &&
+    !savedEngine?.archived_at &&
     !!savedEngine?.snapshot;
   const progress = investigationProgress(investigation, workspace, job, run);
   const research = !!investigation.research;
@@ -802,7 +803,9 @@ function Investigation({
     );
   }
   if (research && investigation.report_id) {
-    return <ResearchResult item={investigation} baseline={run} />;
+    return (
+      <ResearchResult item={investigation} baseline={run} refresh={refresh} />
+    );
   }
   return (
     <div className="optimization-progress">

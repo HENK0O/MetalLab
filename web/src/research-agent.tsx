@@ -17,6 +17,7 @@ interface SourcePreview {
     | "source_missing"
     | "runtime_missing"
     | "runtime_changed"
+    | "engine_archived"
     | "unsupported";
   adapter: string | null;
   name: string | null;
@@ -211,7 +212,10 @@ export function ResearchAgentLaunch({
   if (modelPath && engineName) {
     if (matched) sourceStatus = engineName + " source connected";
     else if (checkingSource) sourceStatus = "Finding matching source…";
-    else if (error || found?.status === "runtime_changed") {
+    else if (found?.status === "engine_archived") {
+      sourceStatus = "Build archived.";
+      recovery = "choose";
+    } else if (error || found?.status === "runtime_changed") {
       sourceStatus =
         found?.status === "runtime_changed"
           ? "Runtime changed."

@@ -191,15 +191,22 @@ def test_import_checks_raw_bytes_and_claims_before_retaining_private_capture(com
     assert client.post(path, json=data).json()["id"] == entry["id"]
 
 
-def test_legacy_text_report_does_not_verify_archived_vision_target(comparison):
+def test_legacy_text_report_preserves_original_comparisons_and_reuses_the_baseline(
+    comparison, monkeypatch, tmp_path
+):
     client, store, path, data = comparison
     context = data["context"]
     rid = context["investigation_id"]
+    imported = client.post(path, json=data)
+    assert imported.is_success, imported.text
+    old_comparison = imported.json()
+    monkeypatch.setattr("metallab.science.snapshots._owned", lambda *_: None)
     with store.transaction() as db:
         investigation = store.get(db, rid, "investigations")
         artifact = store.get(db, investigation["research_data_id"], "artifacts")
         old = json.loads(store.artifact_bytes(artifact))
         old["version"] = 1
+        old["goal"] = "Review the original request."
         old["engine"]["adapter"] = "mlxl3"
         old["baseline"]["status"] = "completed"
         old["result_summary"].update(
@@ -230,10 +237,56 @@ def test_legacy_text_report_does_not_verify_archived_vision_target(comparison):
             research_data_id=archive["id"],
             research_summary={"result_summary": old["result_summary"]},
         )
+        run = store.get(db, context["baseline_id"], "runs")
+        engine = store.get(db, run["engine_id"], "engines")
+        model = store.update(db, run["model_id"], path=str(tmp_path))
+        workload = store.get(db, run["workload_id"], "workloads")
+        run = store.update(
+            db,
+            run["id"],
+            manifest={**run["manifest"], "engine": engine, "model": model, "workload": workload},
+        )
+        store.add(
+            db,
+            "experiments",
+            {
+                "name": "Unrelated comparison",
+                "investigation_id": rid,
+                "run_id": run["id"],
+                "context": {"proposal_signature": "e" * 64},
+                "decision": {"verdict": "inconclusive"},
+            },
+        )
 
-    updated = client.get(f"/api/v1/investigations/{rid}/summary").json()
+    report_path = f"/api/v1/investigations/{rid}"
+    updated = client.get(report_path + "/summary").json()
     assert updated["hypothesis_signature"] == text["signature"]
     assert updated["archived_proposal_excluded"]
+    details = updated["legacy_reanalysis"]
+    assert details["available"]
+    assert [row["id"] for row in details["comparisons"]] == [old_comparison["id"]]
     assert client.get(path).json()["available"] is False
     assert client.get(path + "/template").status_code == 409
-    assert client.get(f"/api/v1/investigations/{rid}/report?format=json").json() == old
+    with store.transaction() as db:
+        store.update(db, run["engine_id"], archived_at="2026-12-01T22:00:00Z")
+    assert not client.get(report_path + "/summary").json()["legacy_reanalysis"]["available"]
+    assert client.post(report_path + "/research/reuse", json={}).status_code == 409
+    with store.transaction() as db:
+        store.update(db, run["engine_id"], archived_at=None)
+
+    response = client.post(report_path + "/research/reuse", json={})
+    assert response.is_success, response.text
+    reanalysis = response.json()
+    assert reanalysis["reanalyzed_report_id"] == rid
+    assert reanalysis["run_id"] == run["id"] and reanalysis["status"] == "analyzing"
+    assert reanalysis["research"]["goal"] == old["goal"]
+    assert reanalysis["research"]["objective"] == old["objective"]
+    assert client.post(report_path + "/research/reuse", json={}).json() == reanalysis
+    assert (
+        client.get(report_path + "/summary").json()["legacy_reanalysis"]["investigation_id"]
+        == reanalysis["id"]
+    )
+    assert client.get(report_path + "/report?format=json").json() == old
+    with store.connection() as db:
+        assert store.items(db, "runs") == [run]
+        assert [job["kind"] for job in store.items(db, "jobs")] == ["optimization_research"]

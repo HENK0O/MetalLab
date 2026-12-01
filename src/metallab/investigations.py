@@ -1,10 +1,17 @@
 """Find local checkpoints and follow a baseline through one guided optimization check."""
 
+import json
 from pathlib import Path
 
 from .contracts import EngineInput, ResearchInput, WorkloadInput
-from .engine_source import EngineSource, choose_engine_source, verify_engine_selection
-from .store import Problem, now
+from .engine_lifecycle import require_active_engine
+from .engine_source import (
+    EngineSource,
+    choose_engine_source,
+    discovered_build_archived,
+    verify_engine_selection,
+)
+from .store import Problem, digest, now
 
 ACTIVE = {"queued", "preparing", "benchmarking", "analyzing", "experimenting"}
 WORKING = {"queued", "running", "preparing", "validating"}
@@ -33,13 +40,18 @@ def research_progress(options, phase, label, work=None):
 
 def registered_engine(store, db, kind, engine_id=None):
     if engine_id:
-        engine = store.get(db, engine_id, "engines")
+        engine = require_active_engine(store.get(db, engine_id, "engines"))
         if engine["kind"] != kind:
             raise Problem("incompatible_engine", "Choose an engine that supports this model format.")
         return engine
     installed = None
     for engine in store.items(db, "engines"):
-        if engine["kind"] != kind or not engine.get("runtime") or not Path(engine["runtime"]).is_file():
+        if (
+            engine["kind"] != kind
+            or engine.get("archived_at")
+            or not engine.get("runtime")
+            or not Path(engine["runtime"]).is_file()
+        ):
             continue
         if engine.get("path") and Path(engine["path"]).is_dir():
             return engine
@@ -70,6 +82,7 @@ def search_models(lab, folder):
     with lab.s.connection() as db:
         lab.ensure_real(db)
         saved = {kind: registered_engine(lab.s, db, kind) for kind in ("mlxl3", "mlx-lm")}
+        engines = lab.s.items(db, "engines")
         registered_models = lab.s.items(db, "models") if folder is None else []
     result = discovery.find_models(folder=folder)
     seen = {item["path"] for item in result["items"]}
@@ -92,6 +105,11 @@ def search_models(lab, folder):
                 if saved[kind]
                 else discovery.find_engine(kind, project_root=Path.cwd())
             )
+            if not saved[kind] and discovered_build_archived(readiness[kind], engines):
+                readiness[kind] = {
+                    "ready": False,
+                    "reason": "The detected build is archived. Register it again to use it for new work.",
+                }
         info = readiness[kind]
         model.update(engine_ready=info["ready"], engine_reason=info.get("reason"))
     return result
@@ -178,7 +196,7 @@ def prepare(lab, item, check):
         verify_engine_selection(pinned)
     if item.get("engine_id"):
         with lab.s.connection() as db:
-            engine = lab.s.get(db, item["engine_id"], "engines")
+            engine = require_active_engine(lab.s.get(db, item["engine_id"], "engines"))
         if pinned:
             verify_engine_selection(pinned, engine)
     else:
@@ -195,6 +213,14 @@ def prepare(lab, item, check):
             }
         else:
             found = discovery.find_engine(item["adapter"], project_root=Path.cwd())
+        if not checkout:
+            with lab.s.connection() as db:
+                if discovered_build_archived(found, lab.s.items(db, "engines")):
+                    raise Problem(
+                        "engine_archived",
+                        "The detected build is archived. Register it again to use it for new work.",
+                        409,
+                    )
         if not found["ready"] and not (checkout and found.get("executable") and found.get("revision")):
             raise Problem("engine_required", found["reason"])
         if checkout or found.get("path"):
@@ -336,12 +362,9 @@ def queue_research(lab, db, item):
     return lab.s.update(db, item["id"], status="analyzing", analysis_job_id=job["id"])
 
 
-def research_from_measurement(lab, db, rid):
-    lab.ensure_real(db)
-    if any(row["status"] in ACTIVE for row in lab.s.items(db, "investigations")):
-        raise Problem("investigation_active", "Wait for the current investigation to finish.", 409)
-    previous = lab.s.get(db, rid, "investigations")
-    if previous["status"] != "completed" or not previous.get("measure_only") or not previous.get("run_id"):
+def _saved_measurement(lab, db, previous, report=None):
+    states = {"completed", "stopped"} if report is not None else {"completed"}
+    if previous["status"] not in states or not previous.get("run_id"):
         raise Problem("measurement_required", "Choose a completed model measurement.", 409)
     run = lab.check_baseline(db, previous["run_id"])
     engine, model, workload = (
@@ -351,6 +374,7 @@ def research_from_measurement(lab, db, rid):
     manifest = run.get("manifest") or {}
     if (
         run.get("fixture")
+        or engine.get("archived_at")
         or not engine.get("snapshot")
         or not run.get("effective_config")
         or any(
@@ -371,17 +395,103 @@ def research_from_measurement(lab, db, rid):
             "The measurement needs a matching saved engine source, workload, and settings. Start a new investigation to capture them.",
             409,
         )
-    options = ResearchInput().model_dump()
+    if report is not None:
+        from .science.snapshots import _owned
+
+        captured = report.get("baseline") or {}
+        if (
+            captured.get("id") != run["id"]
+            or captured.get("status") != "completed"
+            or (report.get("engine") or {}).get("commit") != engine["commit"]
+            or (report.get("model") or {}).get("fingerprint") != model["fingerprint"]
+            or (report.get("workload") or {}).get("digest")
+            != digest([workload["prompt"], workload["seed"], workload["max_tokens"]])
+            or captured.get("effective_config", run["effective_config"]) != run["effective_config"]
+        ):
+            raise Problem("measurement_scope", "The original report and saved measurement differ.", 409)
+        try:
+            _owned(lab.s.root / "sources", engine["snapshot"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise Problem("measurement_scope", "The saved engine source is unavailable.", 409) from exc
+    return run, engine, model
+
+
+def _existing_reanalysis(store, db, previous):
+    return next(
+        (
+            row
+            for row in store.items(db, "investigations", reanalyzed_report_id=previous["id"])
+            if row["status"] in ACTIVE | {"completed", "stopped"}
+        ),
+        None,
+    )
+
+
+def reanalysis_details(lab, db, previous, report):
+    signature = (report.get("result_summary") or {}).get("hypothesis_signature")
+    comparisons = []
+    for row in lab.s.items(
+        db, "experiments", investigation_id=previous["id"], run_id=previous.get("run_id")
+    ):
+        context = row.get("context") or {}
+        hypothesis = row.get("hypothesis") or {}
+        if not signature or (context.get("proposal_signature") or hypothesis.get("signature")) != signature:
+            continue
+        outcome = (row.get("decision") or {}).get("verdict") or (row.get("check") or {}).get("state")
+        if outcome:
+            comparisons.append(
+                {
+                    "id": row["id"],
+                    "name": row.get("name") or "Saved comparison",
+                    "outcome": f"Build check {outcome}" if row.get("mode") == "check" else outcome,
+                }
+            )
+    existing = _existing_reanalysis(lab.s, db, previous)
+    if existing is not None:
+        return {"available": False, "investigation_id": existing["id"], "comparisons": comparisons}
+    try:
+        _saved_measurement(lab, db, previous, report)
+    except Problem as exc:
+        return {"available": False, "reason": exc.message, "comparisons": comparisons}
+    return {"available": True, "comparisons": comparisons}
+
+
+def research_from_measurement(lab, db, rid):
+    from .science.result_summary import report_selection
+
+    lab.ensure_real(db)
+    previous = lab.s.get(db, rid, "investigations")
+    report = None
+    if not previous.get("measure_only"):
+        if previous.get("research_data_id"):
+            artifact = lab.s.get(db, previous["research_data_id"], "artifacts")
+            report = json.loads(lab.s.artifact_bytes(artifact))
+        if not report or report_selection(report).get("archived_proposal_excluded") is not True:
+            raise Problem(
+                "measurement_required", "Choose a saved measurement or a superseded proposal.", 409
+            )
+        if existing := _existing_reanalysis(lab.s, db, previous):
+            return existing
+    if any(row["status"] in ACTIVE for row in lab.s.items(db, "investigations")):
+        raise Problem("investigation_active", "Wait for the current investigation to finish.", 409)
+    run, engine, model = _saved_measurement(lab, db, previous, report)
+    inputs = {}
+    if report is not None:
+        for key in ("objective", "goal"):
+            if isinstance(report.get(key), str):
+                inputs[key] = report[key]
+    options = ResearchInput.model_validate(inputs).model_dump()
     item = lab.s.add(
         db,
         "investigations",
         {
-            "name": previous["name"],
+            "name": previous.get("name") or model.get("name") or "Saved measurement",
             "model_path": model["path"],
             "adapter": engine["kind"],
             "engine_id": engine["id"],
             "run_id": run["id"],
             "reused_measurement_id": rid,
+            **({"reanalyzed_report_id": rid} if report is not None else {}),
             "status": "analyzing",
             "findings": [],
             "research": options,
@@ -389,7 +499,11 @@ def research_from_measurement(lab, db, rid):
                 options, "source_review", "Reviewing the saved measurement."
             ),
         },
-        {"engine": engine["id"], "measurement": run["id"]},
+        {
+            "engine": engine["id"],
+            "measurement": run["id"],
+            **({"previous_report": rid} if report is not None else {}),
+        },
     )
     return queue_research(lab, db, item)
 

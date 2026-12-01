@@ -383,7 +383,8 @@ function DemoPreview() {
 
 export function Setup({ workspace: w, refresh, selected }: ViewProps) {
   const [tab, setTab] = useState("Engine");
-  const totals = [w.engines.length, w.models.length, w.workloads.length];
+  const activeEngines = w.engines.filter((entry) => !entry.archived_at);
+  const totals = [activeEngines.length, w.models.length, w.workloads.length];
   const fields = async (route: string, data: FormData, key: string) => {
     const body: ObjectData = Object.fromEntries(data);
     if (!body.executable) delete body.executable;
@@ -482,7 +483,7 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
                     stay in your checkout.
                   </p>
                 </ActionForm>
-                <Registry rows={w.engines} label="Registered engines" />
+                <Registry rows={activeEngines} label="Registered engines" />
               </Section>
             )}
             {tab === "Model" && (
@@ -544,7 +545,7 @@ export function Setup({ workspace: w, refresh, selected }: ViewProps) {
     </>
   );
 }
-export function Settings({ workspace: w, selected }: ViewProps) {
+export function Settings({ workspace: w, selected, refresh }: ViewProps) {
   const showTheme = selected === "theme";
   return (
     <>
@@ -566,15 +567,21 @@ export function Settings({ workspace: w, selected }: ViewProps) {
           Theme
         </a>
       </nav>
-      {showTheme ? <ThemeSettings /> : <GeneralSettings workspace={w} />}
+      {showTheme ? (
+        <ThemeSettings />
+      ) : (
+        <GeneralSettings workspace={w} refresh={refresh} />
+      )}
     </>
   );
 }
 
 function GeneralSettings({
   workspace: w,
+  refresh,
 }: {
   workspace: ViewProps["workspace"];
+  refresh: Refresh;
 }) {
   return (
     <>
@@ -593,23 +600,11 @@ function GeneralSettings({
           <Empty title="No capabilities reported" />
         )}
       </Section>
-      <Section title="Registered adapters">
-        {w.engines.length ? (
-          w.engines.map((e) => (
-            <Details
-              key={e.id}
-              label={readable(string(e.name, e.id))}
-              value={e}
-            />
-          ))
-        ) : (
-          <Empty title="No adapters registered">
-            <a href={link("Setup")}>Register an engine</a> to inspect its
-            compatibility.
-          </Empty>
-        )}
-      </Section>
-      <RecoveryInventory experiments={w.experiments} />
+      <RecoveryInventory
+        engines={w.engines}
+        experiments={w.experiments}
+        refresh={refresh}
+      />
       <Section title="Diagnostics">
         <p className="padded">
           Inspect local requirements from the terminal with{" "}

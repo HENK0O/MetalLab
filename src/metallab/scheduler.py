@@ -544,6 +544,12 @@ class Scheduler:
         if preparing_investigation:
             investigations.prepare(self.lab, target, check)
             return
+        if job["kind"] == "operation_trace":
+            from . import operation_trace
+
+            return operation_trace.execute(
+                self.s, target, run, model, workload, check, cancelled, timeout=min(300, limit)
+            )
         runtime_profile = run.get("runtime_profile")
         hardware = adapters.hardware_profile()
         manifest = {

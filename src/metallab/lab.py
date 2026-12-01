@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 from .contracts import Plan, WorkloadInput
+from .engine_lifecycle import require_active_engine
 from .store import Problem, digest
 
 
@@ -128,6 +129,7 @@ class Lab:
             self.s.get(db, inputs[k], kind)
             for k, kind in (("engine_id", "engines"), ("model_id", "models"), ("workload_id", "workloads"))
         )
+        require_active_engine(engine)
         fixture = bool(engine.get("fixture"))
         if engine["kind"] != model["kind"] or fixture != bool(model.get("fixture")):
             raise Problem("incompatible_model", "Choose a model compatible with this engine.")
@@ -163,10 +165,12 @@ class Lab:
             repeat_run_id=rid,
         )
 
-    def check_baseline(self, db, rid):
+    def check_baseline(self, db, rid, *, require_active=True):
         run = self.s.get(db, rid, "runs")
         if run["status"] != "completed":
             raise Problem("baseline_required", "Select a completed baseline.", 409)
+        if require_active:
+            require_active_engine(self.s.get(db, run["engine_id"], "engines"))
         return run
 
     def experiment(self, db, params, session=None, hypothesis=None, *, investigation_id=None):

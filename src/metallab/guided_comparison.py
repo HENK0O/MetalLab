@@ -8,7 +8,7 @@ from pathlib import Path
 from subprocess import TimeoutExpired
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .adapters.identity import stamp
 from .adapters.runner import read_system
@@ -28,15 +28,27 @@ CHANGE_PREVIEW_LIMIT = 16
 TREE_METADATA_LIMIT = 32 * 1024**2
 
 
-class Setting(Input):
+class MtpDepth(Input):
     key: Literal["mtp_depth"]
     value: int = Field(ge=1, le=3)
+
+
+class MtpOff(Input):
+    key: Literal["mtp"]
+    value: Literal[False]
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def require_disabled(cls, value):
+        if value is not False:
+            raise ValueError("MTP must be explicitly disabled.")
+        return value
 
 
 class GuidedInput(Input):
     candidate_engine_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
     mode: Literal["check", "confirmation"] = "confirmation"
-    setting: Setting | None = None
+    setting: Annotated[MtpDepth | MtpOff, Field(discriminator="key")] | None = None
 
     @model_validator(mode="after")
     def candidate_or_setting(self):
@@ -55,6 +67,8 @@ def _option(engine):
 
 
 def _pin_issues(engine):
+    if engine.get("archived_at"):
+        return ["This build is archived."]
     issues = []
     if engine.get("kind") != "mlxl3" or engine.get("fixture"):
         issues.append("A registered native MLXL3 runtime is required.")
@@ -171,10 +185,24 @@ def _source_changes(store, reference, candidate, proposal_path):
         return None
 
 
+def _proposal_link(scope, changes=None, *, setting=False):
+    touched = changes.get("touches_proposal") if changes else None
+    state = {True: "target_changed", False: "target_unchanged", None: "unknown"}[touched]
+    return {
+        "state": "settings_only" if setting else state,
+        "path": scope.get("proposal_path"),
+    }
+
+
 def _builds(store, db, scope, run, reference):
     builds = []
     for engine in store.items(db, "engines"):
-        if engine.get("kind") != "mlxl3" or engine["id"] == reference["id"] or engine.get("fixture"):
+        if (
+            engine.get("kind") != "mlxl3"
+            or engine["id"] == reference["id"]
+            or engine.get("fixture")
+            or engine.get("archived_at")
+        ):
             continue
         issues = _compatibility_issues(reference, engine, run.get("runtime_profile"))
         changes = _source_changes(store, reference, engine, scope.get("proposal_path"))
@@ -184,6 +212,7 @@ def _builds(store, db, scope, run, reference):
                 "compatible": not issues,
                 "reasons": issues
                 or ["Matches native bridge, dependency lock, library and allocator requirements."],
+                "proposal_link": _proposal_link(scope, changes),
                 **({"changes": changes} if changes is not None else {}),
             }
         )
@@ -235,7 +264,13 @@ def _mtp_execution(measurement):
     return {
         "active": True if _positive(blocks) else active if type(active) is bool else None,
         "depth": mode.get("mtp_depth"),
+        "requested": mode.get("mtp_requested"),
     }
+
+
+def _active_at_depth(execution, depth):
+    observed = execution.get("depth")
+    return execution.get("active") is True and type(observed) is int and observed == depth
 
 
 def _setting_option(store, db, run):
@@ -257,9 +292,20 @@ def _setting_option(store, db, run):
         execution = _mtp_execution(json.loads(store.artifact_bytes(capture)))
     except (OSError, Problem, ValueError):
         return None
-    if execution != {"active": True, "depth": depth}:
+    if not _active_at_depth(execution, depth):
         return None
-    return {"key": "mtp_depth", "current": depth, "values": [n for n in (1, 2, 3) if n != depth]}
+    return {
+        "key": "mtp_depth",
+        "current": depth,
+        "values": [n for n in (1, 2, 3) if n != depth],
+        **(
+            {"can_disable_mtp": True}
+            if execution.get("requested") is True
+            and config.get("mtp") is True
+            and recorded.get("mtp") is True
+            else {}
+        ),
+    }
 
 
 def _attempts(store, db, rid):
@@ -293,6 +339,7 @@ def status(store, db, rid):
             "state": record["status"],
             "progress": latest["progress"],
             "candidate": latest["candidate"],
+            "proposal_link": latest.get("proposal_link"),
             "mode": latest.get("mode", "confirmation"),
             **({"setting": latest["setting"]} if latest.get("setting") else {}),
             "cancel_requested": bool(record.get("cancel_requested")),
@@ -311,6 +358,7 @@ def status(store, db, rid):
             {
                 **checked["check"],
                 "candidate": checked["candidate"],
+                "proposal_link": checked.get("proposal_link"),
                 **({"setting": checked["setting"]} if checked.get("setting") else {}),
                 "raw_artifact_id": checked.get("raw_artifact_id"),
             }
@@ -324,17 +372,21 @@ def status(store, db, rid):
 
 def _validate_setting(store, db, run, setting):
     option = _setting_option(store, db, run)
-    if not option or setting["key"] != option["key"] or setting["value"] not in option["values"]:
-        raise Problem(
-            "setting_unavailable",
-            "Choose a different MTP depth for a baseline that recorded active MTP at its saved depth.",
-            409,
-        )
-    return option
+    if option:
+        if setting["key"] == "mtp" and setting["value"] is False and option.get("can_disable_mtp"):
+            return
+        if setting["key"] == option["key"] and setting["value"] in option["values"]:
+            return
+    raise Problem(
+        "setting_unavailable",
+        "Choose an offered MTP setting for a baseline with matching execution evidence.",
+        409,
+    )
 
 
 def _setting_candidate(reference, setting):
-    return {**_option(reference), "name": f"MTP depth {setting['value']}"}
+    name = "MTP disabled" if setting["key"] == "mtp" else f"MTP depth {setting['value']}"
+    return {**_option(reference), "name": name}
 
 
 def start(lab, db, rid, candidate_engine_id=None, mode="confirmation", setting=None):
@@ -345,6 +397,7 @@ def start(lab, db, rid, candidate_engine_id=None, mode="confirmation", setting=N
     if setting:
         _validate_setting(store, db, run, setting)
         candidate = _setting_candidate(reference, setting)
+        proposal_link = _proposal_link(scope, setting=True)
     else:
         try:
             engine = store.get(db, candidate_engine_id, "engines")
@@ -356,6 +409,9 @@ def start(lab, db, rid, candidate_engine_id=None, mode="confirmation", setting=N
         if issues:
             raise Problem("incompatible_candidate", " ".join(issues), 409)
         candidate = _option(engine)
+        proposal_link = _proposal_link(
+            scope, _source_changes(store, reference, engine, scope.get("proposal_path"))
+        )
     for attempt in _attempts(store, db, rid):
         if attempt["status"] in ACTIVE:
             if (
@@ -383,6 +439,7 @@ def start(lab, db, rid, candidate_engine_id=None, mode="confirmation", setting=N
             "context": context,
             "reference": _option(reference),
             "candidate": candidate,
+            "proposal_link": proposal_link,
             **({"setting": setting, "delta": {setting["key"]: setting["value"]}} if setting else {}),
             "plan": {
                 "metric": objective,
@@ -445,8 +502,8 @@ def _effective_settings(config):
     }
 
 
-def _with_depth(profile, depth):
-    return {**profile, "settings": {**profile["settings"], "mtp_depth": depth}}
+def _with_setting(profile, change):
+    return {**profile, "settings": {**profile["settings"], **change}}
 
 
 def _readiness(pairs):
@@ -510,6 +567,7 @@ def _save_captures(store, db, target, pairs, conditions, power_verified, decisio
             "context": target["context"],
             "reference": target["reference"],
             "candidate": target["candidate"],
+            "proposal_link": target.get("proposal_link"),
             "conditions": conditions,
             "pairs": pairs,
             "samples": raw_samples,
@@ -577,13 +635,17 @@ def execute(store, target, run, hardware, check, measure):
     candidate_profile = None
     candidate_settings = baseline_settings
     if setting:
-        depth = setting["value"]
-        candidate_profile = {**_with_depth(run["runtime_profile"], depth), "tuning_key": None}
+        change = {setting["key"]: setting["value"]}
+        disable_mtp = setting["key"] == "mtp"
+        candidate_profile = {**_with_setting(run["runtime_profile"], change), "tuning_key": None}
         candidate_settings = {
             **baseline_settings,
-            "mtp_depth": depth,
-            "runtime_profile": _with_depth(baseline_settings["runtime_profile"], depth),
+            **change,
+            "runtime_profile": _with_setting(baseline_settings["runtime_profile"], change),
         }
+        if disable_mtp:
+            candidate_profile["draft"] = None
+            candidate_settings["runtime_profile"]["draft_fingerprint"] = None
 
     def progress(message):
         with store.transaction() as db:
@@ -623,10 +685,25 @@ def execute(store, target, run, hardware, check, measure):
             raise Problem(
                 "comparison_settings", "The variant could not reproduce the report's effective settings."
             )
-        if setting and sample.get("mtp_execution") != {"active": True, "depth": expected["mtp_depth"]}:
-            raise Problem(
-                "comparison_settings", "The engine did not record active MTP at the expected depth."
-            )
+        if setting:
+            execution = sample.get("mtp_execution") or {}
+            if variant and setting["key"] == "mtp":
+                depth = execution.get("depth")
+                if not (
+                    execution.get("active") is False
+                    and execution.get("requested") is False
+                    and type(depth) is int
+                    and depth == 0
+                ):
+                    raise Problem(
+                        "comparison_settings", "The engine did not record MTP disabled for the candidate."
+                    )
+            elif not _active_at_depth(execution, expected["mtp_depth"]) or (
+                setting["key"] == "mtp" and execution.get("requested") is not True
+            ):
+                raise Problem(
+                    "comparison_settings", "The engine did not record active MTP at the expected depth."
+                )
         loads += 1
         return {
             "run_id": sample["run_id"],

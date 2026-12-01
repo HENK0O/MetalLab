@@ -85,6 +85,12 @@ def _registered_source(engine: dict) -> EngineSource:
     runtime = engine.get("runtime")
     commit = engine.get("commit")
     source = EngineSource("matched", adapter, name=name, revision=commit, executable=runtime, engine=engine)
+    if engine.get("archived_at"):
+        return replace(
+            source,
+            status="engine_archived",
+            reason="This build is archived. Register it again to use it for new work.",
+        )
     current = _runtime_stamp(runtime)
     if current is None:
         return replace(
@@ -149,11 +155,31 @@ def _discovered_source(adapter: str, found: dict) -> EngineSource:
     return replace(source, path=path, runtime_stamp=current)
 
 
+def discovered_build_archived(found: dict, saved: list[dict]) -> bool:
+    executable, revision = found.get("executable"), found.get("revision")
+    if not executable or not revision:
+        return False
+    matching = [
+        engine
+        for engine in saved
+        if engine.get("runtime") == executable and (engine.get("commit") or "").startswith(revision)
+    ]
+    return bool(matching) and all(engine.get("archived_at") for engine in matching)
+
+
 def choose_engine_source(adapter: str, saved: list[dict], *, explicit: dict | None = None) -> EngineSource:
     if explicit:
         return _registered_source(explicit)
-    detected = _discovered_source(adapter, discovery.find_engine(adapter, project_root=Path.cwd()))
-    candidates = [engine for engine in saved if engine.get("kind") == adapter]
+    found = discovery.find_engine(adapter, project_root=Path.cwd())
+    detected = _discovered_source(adapter, found)
+    saved = [engine for engine in saved if engine.get("kind") == adapter]
+    candidates = [engine for engine in saved if not engine.get("archived_at")]
+    if discovered_build_archived(found, saved):
+        detected = replace(
+            detected,
+            status="engine_archived",
+            reason="The detected build is archived. Register it again to use it for new work.",
+        )
     if detected.executable and detected.revision:
         for engine in candidates:
             if engine.get("runtime") == detected.executable and (engine.get("commit") or "").startswith(
@@ -162,7 +188,8 @@ def choose_engine_source(adapter: str, saved: list[dict], *, explicit: dict | No
                 source = _registered_source(engine)
                 if source.status == "matched":
                     return source
-        return detected
+        if detected.status != "engine_archived":
+            return detected
     stale = None
     for engine in candidates:
         source = _registered_source(engine)

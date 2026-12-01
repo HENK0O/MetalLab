@@ -22,16 +22,18 @@ The supervisor runs trusted registered binaries with a controlled environment. I
 
 The report shows how many times it will load the model. The time estimate uses the saved baseline's elapsed time when available, or its measured load and request time. Candidate startup and the held-out prompt can take a different amount of time.
 
+**Build readiness** records the quick check for the selected candidate. **Link to proposal** describes what the pinned diff establishes. A candidate with an unchanged target file can still run a revision benchmark. Review the exact implementation before attributing a result to the proposal.
+
 - **Run quick check** loads each of the two arms once on each saved prompt, for four loads. It checks startup, effective settings, prompt length, and ordered output tokens. It saves the captures and displays the readiness result without issuing a performance verdict.
 - **Run full comparison** uses four warm-ups and 32 measured requests in fresh processes, for 36 loads. The four quick-check samples stay separate from the eight confirmation pairs per prompt. Keep the Mac on the same power source throughout each job. Reopen the report to rerun either stage.
 
-If the saved profile and native output confirm active MTP at the same depth, **Advanced** can compare a different MTP depth using the reference build. The experiment keeps the same model, draft, workload and other settings. MetalLab checks the observed depth on both arms before using their measurements.
+If the saved profile and native output confirm active MTP at the same depth, **Advanced** can compare a different MTP depth using the reference build. The experiment keeps the same model, draft, workload and other settings. MetalLab checks the observed depth on both arms before using their measurements. When the saved request explicitly enabled MTP and native telemetry confirms it, you can also compare with MTP disabled. That arm releases the speculative draft and requires explicit disabled-mode telemetry.
 
 ## Inspect the evidence
 
 The app runs one untimed request per build and prompt, then eight measured pairs per prompt. Each request loads a fresh process. Order alternates AB and BA within each prompt. The comparison uses the saved model, effective settings, seed and token budget. The holdout has different prompt text. MetalLab records whether the Mac starts on AC or battery and checks that source before and after each request. A change to effective settings, the Mac's OS build or the power source stops the run.
 
-MLXL3 saves speculative tuning against a specific runtime identity. Each capture records whether the calibration matched that build. Both builds must use the same explicit settings and draft.
+MLXL3 saves speculative tuning against a specific runtime identity. Each capture records whether the calibration matched that build. A comparison between two builds uses identical explicit settings and the same draft.
 
 The downloaded captures contain both runtime identities, the raw timings and output evidence, and the digest verified for each capture. Compute SHA-256 over the UTF-8 bytes of each `raw_capture` string to reproduce its `sha256`. For larger captures you can download the recorded sample through `/api/v1/artifacts/{artifact_id}` in the same workspace. Captures omit the prompt text.
 

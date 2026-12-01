@@ -188,6 +188,8 @@ def parse_mlxl3(
     max_tokens: int,
     settings: ProfileSettings | None = None,
     tuning_key: str | None = None,
+    *,
+    trace_cache_clear: bool = False,
 ) -> dict:
     try:
         events = [json.loads(line) for line in data.splitlines() if line.strip()]
@@ -281,6 +283,10 @@ def parse_mlxl3(
             },
             "token_hash": thash,
         }
+        if trace_cache_clear:
+            from ..operation_trace import parse_cache_trace
+
+            raw["operation_trace"] = parse_cache_trace(events, ready, done, n)
         generation_mode: dict = next(
             (
                 event
@@ -414,6 +420,7 @@ def benchmark(
     timeout: float = 120,
     workdir=None,
     _cpu_sample: Path | None = None,
+    trace_cache_clear: bool = False,
     runtime_profile: dict | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict:
@@ -423,6 +430,12 @@ def benchmark(
     if cancelled and cancelled():
         raise AdapterError("cancelled", "The controller cancelled the measurement.")
     kind = engine["kind"]
+    if trace_cache_clear and (
+        kind != "mlxl3" or (engine.get("runtime_info") or {}).get("operation_trace_protocol") != 1
+    ):
+        raise AdapterError(
+            "trace_unavailable", "This registered MLXL3 build does not provide operation tracing."
+        )
     prompt = workload.get("prompt", "")
     limit = workload.get("max_tokens", 16)
     seed = workload.get("seed", 0)
@@ -537,6 +550,7 @@ def benchmark(
                 workdir=workdir,
                 guard=True,
                 cpu_sample=_cpu_sample,
+                **({"trace_cache_clear": True} if trace_cache_clear else {}),
                 disable_allocator_cache=low_memory,
                 inkling_draft=Path(draft.path) if draft and draft.kind == "dspark" else None,
                 on_stdout_line=mlxl3_progress(engine["commit"], model["path"], progress)
@@ -550,6 +564,7 @@ def benchmark(
                 limit,
                 requested,
                 profile.tuning_key if profile else None,
+                trace_cache_clear=trace_cache_clear,
             )
             effective.update(
                 context_length=result["raw"]["ready"].get("context_limit") or context,

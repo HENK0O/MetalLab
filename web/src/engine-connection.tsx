@@ -60,7 +60,7 @@ export function EngineConnections({
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const repositories = workspace.engines.filter(
-    (e) => !e.fixture && !!connectedCheckout(e),
+    (e) => !e.fixture && !e.archived_at && !!connectedCheckout(e),
   );
   function selectedRepository(kind: string) {
     const matches = repositories.filter((e) => compatible(e, kind));

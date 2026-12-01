@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Copy, Download } from "lucide-react";
 import { ActionForm, Details, Properties } from "./components";
+import { OperationTrace } from "./operation-trace";
 import { ResearchCoverage } from "./research-coverage";
 import { ReportVerification } from "./report-verification";
 import {
@@ -15,7 +16,7 @@ import {
   submit,
   title,
 } from "./api";
-import type { Entry, ObjectData } from "./api";
+import type { Entry, ObjectData, Refresh } from "./api";
 import "./research-result.css";
 
 const benchmarkDetailsVersion = 2;
@@ -105,9 +106,11 @@ function BenchmarkMeasurements({ benchmark }: { benchmark: ObjectData }) {
 export function ResearchResult({
   item,
   baseline,
+  refresh,
 }: {
   item: Entry;
   baseline?: Entry;
+  refresh: Refresh;
 }) {
   const summary = object(item.research_summary);
   const embedded = object(summary.result_summary);
@@ -122,6 +125,8 @@ export function ResearchResult({
     !Object.hasOwn(embedded, "experiment_brief") ||
     embedded.benchmark_details_version !== benchmarkDetailsVersion ||
     !Object.hasOwn(embedded, "proposal_evidence") ||
+    (embedded.archived_proposal_excluded === true &&
+      !Object.hasOwn(embedded, "legacy_reanalysis")) ||
     !Object.hasOwn(embedded, "capture_plan");
   const path = "/investigations/" + encodeURIComponent(item.id);
   const [legacy, setLegacy] = useState<{ path: string; summary: ObjectData }>();
@@ -177,6 +182,13 @@ export function ResearchResult({
   const captureTitle = string(capture.title);
   const operation = string(capture.operation);
   const workloadNotice = string(result.workload_notice);
+  const archivedProposal = result.archived_proposal_excluded === true;
+  const traceableOperation =
+    operation === "mlxl3_clear_cache" && !archivedProposal;
+  const reanalysis = object(result.legacy_reanalysis);
+  const reanalysisId = string(reanalysis.investigation_id);
+  const previousReportId = string(item.reanalyzed_report_id);
+  const originalComparisons = list(reanalysis.comparisons).map(object);
   const baselineLabel = string(result.baseline_label, "Measured baseline");
   const metrics = list(result.baseline_metrics)
     .map(object)
@@ -220,6 +232,11 @@ export function ResearchResult({
         <div>
           <h2>{heading}</h2>
           <p className="note">{title(item)}</p>
+          {previousReportId && (
+            <a className="text-action" href={link("Setup", previousReportId)}>
+              Open original report
+            </a>
+          )}
         </div>
         <div className="optimization-report-actions">
           {brief && (
@@ -231,7 +248,7 @@ export function ResearchResult({
           {hasReport && (
             <a className="secondary" href={root} download={filename + ".md"}>
               <Download size={16} aria-hidden />
-              {result.archived_proposal_excluded === true
+              {archivedProposal
                 ? "Download original Markdown report"
                 : "Download Markdown report"}
             </a>
@@ -283,12 +300,40 @@ export function ResearchResult({
                 </p>
               )}
               {workloadNotice && <p className="note">{workloadNotice}</p>}
+              {archivedProposal &&
+                (reanalysisId ? (
+                  <a className="text-action" href={link("Setup", reanalysisId)}>
+                    Open reanalysis
+                  </a>
+                ) : reanalysis.available === true ? (
+                  <ActionForm
+                    button="Reanalyze saved measurement"
+                    onRun={async (_, key) => {
+                      const next = await submit<Entry>(
+                        path + "/research/reuse",
+                        {},
+                        key,
+                      );
+                      await refresh();
+                      location.hash = link("Setup", next.id);
+                    }}
+                  >
+                    <p className="note">
+                      Generate a new report from this recorded baseline.
+                    </p>
+                  </ActionForm>
+                ) : (
+                  string(reanalysis.reason) && (
+                    <p className="note">{string(reanalysis.reason)}</p>
+                  )
+                ))}
               {why && <p>{why}</p>}
               {captureTitle && (
                 <div className="optimization-test-plan">
                   <h4>{captureTitle}</h4>
                   <p>{string(capture.finding)}</p>
                   <p>{string(capture.instruction)}</p>
+                  {traceableOperation && <OperationTrace path={path} />}
                 </div>
               )}
               {proposed && proposed !== headline && <p>{proposed}</p>}
@@ -318,8 +363,8 @@ export function ResearchResult({
                             </>
                           )}
                           .
-                          {captureTitle &&
-                            " Use the capture above for exact call counts."}
+                          {traceableOperation &&
+                            " The operation trace records call counts."}
                         </p>
                       </ActionForm>
                     )}
@@ -374,8 +419,29 @@ export function ResearchResult({
           )}
         </div>
       )}
-      {hasReport && ready && (
+      {hasReport && ready && !archivedProposal && (
         <ReportVerification path={path} hasProposal={!!proposed} />
+      )}
+      {archivedProposal && originalComparisons.length > 0 && (
+        <details className="disclosure benchmark-history">
+          <summary>
+            <ChevronRight size={14} aria-hidden /> Comparisons for the original
+            proposal ({originalComparisons.length})
+          </summary>
+          <ul>
+            {originalComparisons.map((comparison) => {
+              const id = string(comparison.id);
+              return (
+                <li key={id}>
+                  <a className="text-action" href={link("Experiments", id)}>
+                    {string(comparison.name)}
+                  </a>
+                  <p className="note">{readable(string(comparison.outcome))}</p>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
       {benchmarks.length > 0 && (
         <details className="disclosure benchmark-history">

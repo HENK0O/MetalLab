@@ -495,6 +495,26 @@ def inspect_recovery(managed_root, *, sizes=False):
     return results
 
 
+def _review_markers_only(directory, commit):
+    if directory.is_symlink():
+        return False
+    if not directory.exists():
+        return True
+    if not directory.is_dir():
+        return False
+    for marker in directory.iterdir():
+        if (
+            marker.is_symlink()
+            or not marker.is_file()
+            or not re.fullmatch(r"[a-f0-9]{32}\.json", marker.name)
+        ):
+            return False
+        review = json.loads(marker.read_text())
+        if review.get("base") != commit or review.get("path") != str(directory / marker.stem):
+            return False
+    return True
+
+
 def cleanup_unused_snapshot(managed_root, snapshot_id, *, registered_ids, confirm=False, preview_key=None):
     """Remove an unreferenced and unchanged source copy after a fresh preview."""
     if not re.fullmatch("[a-f0-9]{32}", snapshot_id) or snapshot_id in registered_ids:
@@ -510,7 +530,8 @@ def cleanup_unused_snapshot(managed_root, snapshot_id, *, registered_ids, confir
     baseline = directory / "baseline"
     if (
         {path.name for path in directory.iterdir()}
-        - {"baseline", "repository.git", "registry.json", "history.json"}
+        - {"baseline", "repository.git", "registry.json", "history.json", "candidates"}
+        or not _review_markers_only(directory / "candidates", record["commit"])
         or _out(baseline, "rev-parse", "HEAD") != record["commit"]
         or git(baseline, "status", "--porcelain", "--untracked-files=all").stdout
         or git(baseline, "ls-files", "--others", "-z").stdout

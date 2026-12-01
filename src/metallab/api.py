@@ -304,6 +304,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.get(prefix + "/investigations/{rid}/summary")
     def research_summary(rid: str):
+        from .investigations import reanalysis_details
         from .science.result_summary import (
             BENCHMARK_DETAILS_VERSION,
             PROPOSAL_SELECTION_VERSION,
@@ -320,11 +321,16 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                 summary
                 and summary.get("benchmark_details_version") == BENCHMARK_DETAILS_VERSION
                 and summary.get("proposal_selection_version") == PROPOSAL_SELECTION_VERSION
+                and summary.get("archived_proposal_excluded") is not True
             ):
                 return summary
             artifact = store.get(db, report_id, "artifacts")
         report = json.loads(store.artifact_bytes(artifact))
         result = report_selection(report)
+        if result.get("archived_proposal_excluded") is True:
+            with store.connection() as db:
+                details = reanalysis_details(lab, db, item, report)
+            return {**result, "legacy_reanalysis": details}
         if (
             summary
             and summary.get("headline")
@@ -429,6 +435,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
                 raise Problem(
                     "worktree_removed", "Create a new proposal to execute this archived patch.", 409
                 )
+            lab.check_baseline(db, obj["run_id"])
             cap = worker_capability()
             if not cap.get("enrolled"):
                 return store.update(db, rid, status="worker_unavailable", reason=cap["reason"])
@@ -503,10 +510,34 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
         return StreamingResponse(events(), media_type="text/event-stream")
 
+    @app.get(prefix + "/investigations/{rid}/operation-trace")
+    def operation_trace_status(rid: str):
+        from . import operation_trace
+
+        with store.connection() as db:
+            return operation_trace.status(store, db, rid)
+
+    @app.post(prefix + "/investigations/{rid}/operation-trace")
+    def start_operation_trace(req: Request, rid: str, data: c.Input):
+        from . import operation_trace
+
+        submission(req, data, lambda db, _: operation_trace.start(lab, db, rid))
+        return operation_trace_status(rid)
+
+    @app.get(prefix + "/operation-trace/mlxl3-cache.patch")
+    def trace_patch():
+        from importlib.resources import files
+
+        return Response(
+            files("metallab").joinpath("mlxl3_cache_trace.patch").read_bytes(),
+            media_type="text/x-patch",
+            headers={"Content-Disposition": 'attachment; filename="mlxl3-cache-trace.patch"'},
+        )
+
     @app.post(prefix + "/profiles")
     def profile(req: Request, data: c.ProfileInput):
         def create(db, body):
-            run = lab.check_baseline(db, body["run_id"])
+            run = lab.check_baseline(db, body["run_id"], require_active=not body["path"])
             if not body["path"] and run["fixture"]:
                 raise Problem("profile_unavailable", "Select a native engine run for CPU sampling.")
             target = store.add(
@@ -555,19 +586,20 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             headers=headers,
         )
 
-    def registered_sources(db):
-        copies: dict[str, list[str]] = {}
-        for engine in store.items(db, "engines"):
-            if snapshot_id := (engine.get("snapshot") or {}).get("id"):
-                copies.setdefault(snapshot_id, []).append(engine.get("name") or engine["kind"])
-        return copies
+    @app.post(prefix + "/maintenance/builds/{engine_id}/archive")
+    def archive_engine(engine_id: str, data: c.Cleanup):
+        from .engine_lifecycle import archive_build
+
+        with store.transaction() as db:
+            return archive_build(store, db, engine_id, confirm=data.confirm)
 
     @app.get(prefix + "/maintenance/recovery")
     def recovery():
+        from .engine_lifecycle import snapshots_in_use
         from .science.snapshots import allocated_bytes, inspect_recovery
 
         with store.connection() as db:
-            copies = registered_sources(db)
+            copies = snapshots_in_use(store.items(db, "engines"), root / "sources")
         items = inspect_recovery(root / "sources", sizes=True)
         for item in items:
             if "candidate_id" not in item:
@@ -584,6 +616,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
 
     @app.post(prefix + "/maintenance/snapshots/{snapshot_id}/cleanup")
     def cleanup_snapshot(snapshot_id: str, data: c.SnapshotCleanup):
+        from .engine_lifecycle import snapshots_in_use
         from .science.snapshots import cleanup_unused_snapshot
 
         with store.transaction() as db:
@@ -595,7 +628,7 @@ def make_app(root, port=8765, credentials=None, *, fixture=False, shutdown=None)
             return cleanup_unused_snapshot(
                 root / "sources",
                 snapshot_id,
-                registered_ids=registered_sources(db),
+                registered_ids=snapshots_in_use(store.items(db, "engines"), root / "sources"),
                 confirm=data.confirm,
                 preview_key=data.preview_key,
             )

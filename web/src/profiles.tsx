@@ -112,14 +112,16 @@ export function Profiles({
   run,
   profiles,
   refresh,
+  engineArchived = false,
 }: {
   run: Entry;
   profiles: Entry[];
   refresh: Refresh;
+  engineArchived?: boolean;
 }) {
   const [mode, setMode] = useState("import");
   const ready = run.status === "completed";
-  const native = run.fixture === false;
+  const native = run.fixture === false && !engineArchived;
   return (
     <>
       <Section
@@ -128,7 +130,7 @@ export function Profiles({
       >
         <ActionForm
           button={mode === "import" ? "Import trace" : "Capture CPU sample"}
-          disabled={!ready}
+          disabled={!ready || (mode === "cpu" && !native)}
           success="Profiling job queued"
           onRun={async (d, key) => {
             await submit(

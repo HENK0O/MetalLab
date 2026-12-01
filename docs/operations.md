@@ -74,7 +74,9 @@ Use `GET /exports/ID?format=json` to preview the shareable projection. A ZIP con
 
 ## Storage, recovery and maintenance
 
-Open **Settings → Benchmark storage** to inspect approximate allocated bytes for source copies, reports and samples, and CPU profiles. Each source row shows its pinned revision. MetalLab offers a cleanup preview for intact unused copies and reviewed candidate worktrees. Registered engine copies remain available for source review and past reports.
+Open **Settings → Benchmark storage** to inspect approximate allocated bytes for source copies, reports and samples, and CPU profiles. Open an engine build and select **Preview build archive** to see how much of its managed source copy you can reclaim. **Archive build** removes it from new benchmark selections and preserves its measurements, reports, and indexed evidence. Finish any work using that build first.
+
+After archiving, **Preview source cleanup** appears for an intact copy that no active registration uses. Confirm the preview to release those local source files. Review and remove any pending candidate worktrees before reclaiming the source copy. Register a build again to use it for new work.
 
 Stop the agent, copy the entire private workspace to protected storage and preserve permissions. The directory contains SQLite records, immutable artifact files, owned Git copies and optional profiles. Restore to the same canonical path to retain absolute source ownership records. A fresh empty directory starts a new investigation. Retention is manual. Use `metallab maintenance recovery` for a metadata-only inspection, then `metallab maintenance cleanup "$EXPERIMENT_ID"` for a candidate-specific preview. Add `--confirm` to remove that registered, inactive worktree. The original checkout and historical measurements live separately.
 

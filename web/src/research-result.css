@@ -356,3 +356,14 @@
     gap: 3px;
   }
 }
+
+.operation-trace {
+  margin-block: 12px;
+}
+
+.operation-trace-result {
+  margin-block: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+}

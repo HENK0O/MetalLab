@@ -1,0 +1,99 @@
+diff --git a/native/src/array.rs b/native/src/array.rs
+index a98b1cdd..ded2b386 100644
+--- a/native/src/array.rs
++++ b/native/src/array.rs
+@@ -8,7 +8,8 @@ use std::{
+     os::fd::AsRawFd,
+     ptr::NonNull,
+     rc::Rc,
+-    sync::OnceLock,
++    sync::{Mutex, OnceLock},
++    time::Instant,
+ };
+ 
+ #[cfg(test)]
+@@ -488,10 +489,31 @@ pub(crate) fn flash_program_cache(clear: bool) -> Result<FlashProgramCache> {
+     })
+ }
+ 
++static TRACE_CACHE_CLEAR: OnceLock<bool> = OnceLock::new();
++static CACHE_CLEAR_TOTAL: Mutex<(u64, u64)> = Mutex::new((0, 0));
++
++fn trace_cache_clear() -> bool {
++    *TRACE_CACHE_CLEAR
++        .get_or_init(|| std::env::var("MLXL3_OPERATION_TRACE").as_deref() == Ok("clear_cache"))
++}
++
++/// Process-wide totals of completed calls through the MLXL3 allocator bridge.
++pub fn cache_clear_trace() -> Option<(u64, u64)> {
++    trace_cache_clear().then(|| *CACHE_CLEAR_TOTAL.lock().expect("cache clear trace lock"))
++}
++
+ /// Release unused allocator buffers; live arrays and their graphs are retained.
+ pub fn clear_cache() -> Result<()> {
+     initialize()?;
+-    checked(unsafe { mlxl3_clear_cache() })
++    let started = trace_cache_clear().then(Instant::now);
++    let status = unsafe { mlxl3_clear_cache() };
++    if let Some(started) = started {
++        let wall_ns = started.elapsed().as_nanos() as u64;
++        let mut totals = CACHE_CLEAR_TOTAL.lock().expect("cache clear trace lock");
++        totals.0 += 1;
++        totals.1 += wall_ns;
++    }
++    checked(status)
+ }
+ 
+ /// Select a model's default without overriding the explicit allocator setting.
+diff --git a/native/src/main.rs b/native/src/main.rs
+index 05cd596f..68f106e6 100644
+--- a/native/src/main.rs
++++ b/native/src/main.rs
+@@ -1489,6 +1489,7 @@ fn run(cli: Cli) -> Result<()> {
+                 json!({
+                     "version": env!("CARGO_PKG_VERSION"),
+                     "bridge_protocol": 1,
++                    "operation_trace_protocol": u8::from(cfg!(feature = "mlx") && cfg!(feature = "chat")),
+                     "architecture": std::env::consts::ARCH,
+                     "mlx_enabled": cfg!(feature = "mlx"),
+                     "backend": if cfg!(feature = "mlx") { "mlx" } else if cfg!(all(target_os = "macos", feature = "direct-metal")) { "metal" } else { "cpu" },
+@@ -5543,6 +5544,8 @@ fn bridge_generate_round(
+     let mut generated = Vec::new();
+     let mut history = mlxl3_native::sampling::History::default();
+     let mut first_token = None;
++    #[cfg(feature = "mlx")]
++    let mut cache_clear_window = None;
+     let mut first_visible_text = None;
+     let mut dflash_next = None;
+     #[cfg(not(feature = "mlx"))]
+@@ -5593,6 +5596,11 @@ fn bridge_generate_round(
+             break;
+         }
+         first_token.get_or_insert_with(|| started.elapsed().as_secs_f64());
++        #[cfg(feature = "mlx")]
++        if let Some(totals) = mlxl3_native::array::cache_clear_trace() {
++            let at_token = (totals, Instant::now());
++            cache_clear_window.get_or_insert((at_token, at_token)).1 = at_token;
++        }
+         generated.push(next);
+         history.push(next);
+         if let Some(text) = decoder
+@@ -5973,6 +5981,18 @@ fn bridge_generate_round(
+     if let Some(capture) = gpu_capture {
+         capture.finish()?;
+     }
++    #[cfg(feature = "mlx")]
++    if let Some((((first_calls, first_ns), first_token), ((last_calls, last_ns), last_token))) =
++        cache_clear_window
++    {
++        emit_event(json!({
++            "type": "operation_trace", "request_id": request_id, "version": 1,
++            "operation": "mlxl3_clear_cache", "phase": "between_output_tokens",
++            "calls": last_calls - first_calls, "wall_ns": last_ns - first_ns,
++            "window_ns": last_token.duration_since(first_token).as_nanos() as u64,
++            "generated_tokens": generated.len()
++        }))?;
++    }
+     let elapsed = started.elapsed().as_secs_f64();
+     #[cfg(feature = "mlx")]
+     if let NativeChatModel::Flash(target) = &*model

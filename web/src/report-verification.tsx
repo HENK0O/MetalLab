@@ -26,16 +26,22 @@ type BuildChanges = {
   proposal_path: string | null;
   touches_proposal: boolean | null;
 };
+type ProposalLink = {
+  state: "target_changed" | "target_unchanged" | "settings_only" | "unknown";
+  path?: string | null;
+};
 
 type Engine = { id: string; name: string; commit?: string | null };
 type RegisteredBuild = Engine & {
   compatible: boolean;
   reasons: string[];
   changes?: BuildChanges | null;
+  proposal_link?: ProposalLink | null;
 };
 
 type Mode = "check" | "confirmation";
-type Setting = { key: "mtp_depth"; value: number };
+type Setting =
+  { key: "mtp_depth"; value: number } | { key: "mtp"; value: false };
 type Target = { candidate_engine_id: string } | { setting: Setting };
 type Cost = { loads: number; seconds: number | null };
 type Estimate = { full: Cost; check: Cost; based_on?: string | null };
@@ -45,6 +51,7 @@ type QuickCheck = {
   candidate: Engine;
   cases?: { case: "primary" | "held-out"; state: QuickCheck["state"] }[];
   setting?: Setting | null;
+  proposal_link?: ProposalLink | null;
   raw_artifact_id?: string | null;
 };
 type StartBenchmark = (
@@ -59,13 +66,25 @@ type GuidedState = VerificationState & {
   builds?: RegisteredBuild[];
   estimate?: Estimate | null;
   check?: QuickCheck | null;
-  settings?: { key: Setting["key"]; current: number; values: number[] } | null;
+  settings?: {
+    key: "mtp_depth";
+    current: number;
+    values: number[];
+    can_disable_mtp?: boolean;
+  } | null;
+  comparison?:
+    | (Entry & {
+        proposal_link?: ProposalLink | null;
+        setting?: Setting | null;
+      })
+    | null;
   job?: {
     id: string;
     state: string;
     candidate?: Engine;
     mode?: Mode;
     setting?: Setting | null;
+    proposal_link?: ProposalLink | null;
     cancel_requested?: boolean;
     progress?: { completed?: number; total?: number; message?: string };
     error?: string | null;
@@ -113,7 +132,13 @@ function DownloadEvidence({
   );
 }
 
-function ChangedFiles({ changes }: { changes: BuildChanges }) {
+function ChangedFiles({
+  changes,
+  describeProposal = true,
+}: {
+  changes: BuildChanges;
+  describeProposal?: boolean;
+}) {
   const {
     paths,
     total,
@@ -122,7 +147,7 @@ function ChangedFiles({ changes }: { changes: BuildChanges }) {
   } = changes;
   return (
     <>
-      {proposal && (
+      {proposal && describeProposal && (
         <p className="note">
           Proposed file <code>{proposal}</code>{" "}
           {touches === null
@@ -155,6 +180,82 @@ function ChangedFiles({ changes }: { changes: BuildChanges }) {
       )}
     </>
   );
+}
+
+function proposalLink(
+  builds: RegisteredBuild[],
+  engine?: Engine,
+  setting?: Setting | null,
+): ProposalLink | undefined {
+  if (setting) return { state: "settings_only" };
+  const build =
+    engine &&
+    builds.find(
+      ({ id, commit }) => id === engine.id && commit === engine.commit,
+    );
+  if (build?.proposal_link) return build.proposal_link;
+  const changes = build?.changes;
+  if (!changes) return undefined;
+  return {
+    state:
+      changes.touches_proposal === null
+        ? "unknown"
+        : changes.touches_proposal
+          ? "target_changed"
+          : "target_unchanged",
+    path: changes.proposal_path,
+  };
+}
+
+function readinessLabel(check?: QuickCheck) {
+  if (check?.state === "passed") return "Settings and output matched";
+  if (check?.state === "failed") return "Output check failed";
+  if (check?.state === "unverified") return "Output parity unverified";
+  return "Quick check pending";
+}
+
+function ProposalStatus({ link }: { link?: ProposalLink | null }) {
+  return (
+    <div>
+      <dt>Link to proposal</dt>
+      <dd>
+        <strong>
+          {link?.state === "target_unchanged"
+            ? "Target file unchanged"
+            : link?.state === "settings_only"
+              ? "Settings-only comparison"
+              : "Unconfirmed"}
+        </strong>
+        <span>
+          {link?.state === "target_unchanged" ? (
+            <>
+              Proposed file <code>{link.path}</code> is absent from this diff.
+            </>
+          ) : link?.state === "target_changed" ? (
+            <>
+              <code>{link.path}</code> changed. Review the diff for the proposed
+              change.
+            </>
+          ) : link?.state === "settings_only" ? (
+            "This run changes an MTP setting on the reference revision."
+          ) : (
+            "Diff evidence is unavailable."
+          )}
+        </span>
+      </dd>
+    </div>
+  );
+}
+
+function sameSetting(
+  checked: Setting | null | undefined,
+  target: Setting | undefined,
+) {
+  return checked?.key === target?.key && checked?.value === target?.value;
+}
+
+function settingChoice(setting?: Setting | null) {
+  return setting?.key === "mtp" ? "off" : String(setting?.value ?? "");
 }
 
 function RegisteredBuilds({
@@ -217,62 +318,81 @@ function costLabel({ loads, seconds }: Cost) {
 function BenchmarkActions({
   target,
   estimate,
-  checked,
+  check,
+  link,
   existingComparison,
   starting,
   onStart,
 }: {
   target: Target | null;
   estimate?: Estimate | null;
-  checked: boolean;
+  check?: QuickCheck;
+  link?: ProposalLink;
   existingComparison?: boolean;
   starting: boolean;
   onStart: StartBenchmark;
 }) {
+  const checked = check?.state === "passed";
   function run(mode: Mode) {
     return async (_: FormData, key: string) => {
       if (target) await onStart(target, mode, key);
     };
   }
   return (
-    <div className="verification-launch-actions">
-      {estimate?.check && (
-        <ActionForm
-          button="Run quick check"
-          pendingLabel="Starting quick check…"
-          secondary={checked}
-          disabled={!target || starting}
-          onRun={run("check")}
+    <>
+      {target && (
+        <dl
+          className="verification-statuses"
+          aria-label="Comparison readiness and proposal scope"
         >
-          <p>Quick check</p>
-          <p className="note">
-            {costLabel(estimate.check)}. Checks settings and output parity on
-            both prompts.
-          </p>
-        </ActionForm>
+          <div>
+            <dt>Build readiness</dt>
+            <dd>
+              <strong>{readinessLabel(check)}</strong>
+            </dd>
+          </div>
+          <ProposalStatus link={link} />
+        </dl>
       )}
-      <ActionForm
-        button={
-          existingComparison
-            ? "Run another paired benchmark"
-            : "Run paired benchmark"
-        }
-        pendingLabel="Starting benchmark…"
-        secondary={Boolean(estimate?.check) && !checked}
-        disabled={!target || starting}
-        onRun={run("confirmation")}
-      >
-        {estimate?.full && (
-          <>
-            <p>Full confirmation</p>
+      <div className="verification-launch-actions">
+        {estimate?.check && (
+          <ActionForm
+            button="Run quick check"
+            pendingLabel="Starting quick check…"
+            secondary={checked}
+            disabled={!target || starting}
+            onRun={run("check")}
+          >
+            <p>Quick check</p>
             <p className="note">
-              {costLabel(estimate.full)}. Eight measured pairs per prompt, plus
-              warm-ups.
+              {costLabel(estimate.check)}. Checks settings and output parity on
+              both prompts.
             </p>
-          </>
+          </ActionForm>
         )}
-      </ActionForm>
-    </div>
+        <ActionForm
+          button={
+            existingComparison
+              ? "Run another paired benchmark"
+              : "Run paired benchmark"
+          }
+          pendingLabel="Starting benchmark…"
+          secondary={Boolean(estimate?.check) && !checked}
+          disabled={!target || starting}
+          onRun={run("confirmation")}
+        >
+          {estimate?.full && (
+            <>
+              <p>Full confirmation</p>
+              <p className="note">
+                {costLabel(estimate.full)}. Eight measured pairs per prompt,
+                plus warm-ups.
+              </p>
+            </>
+          )}
+        </ActionForm>
+      </div>
+    </>
   );
 }
 
@@ -291,12 +411,12 @@ function BenchmarkLaunch({
     () => native.job?.candidate?.id ?? native.check?.candidate.id ?? "",
   );
   const [settingValue, setSettingValue] = useState(() =>
-    String(native.job?.setting?.value ?? native.check?.setting?.value ?? ""),
+    settingChoice(native.job?.setting ?? native.check?.setting),
   );
   const [registered, setRegistered] = useState(false);
   const candidates = native.candidates ?? [];
   const builds = native.builds ?? [];
-  const check = native.check;
+  const check = native.check ?? undefined;
   const selectedEngine =
     candidates.length === 1
       ? candidates[0]
@@ -304,9 +424,13 @@ function BenchmarkLaunch({
   const selectedBuild = builds.find(({ id }) => id === selectedEngine?.id);
   const settings = native.settings;
   const value = Number(settingValue);
-  const settingTarget = settings?.values.includes(value)
-    ? { setting: { key: settings.key, value } }
-    : null;
+  const candidateSetting: Setting | undefined =
+    settingValue === "off" && settings?.can_disable_mtp
+      ? { key: "mtp", value: false }
+      : settings?.values.includes(value)
+        ? { key: settings.key, value }
+        : undefined;
+  const settingTarget = candidateSetting ? { setting: candidateSetting } : null;
   return (
     <>
       {native.reference && (
@@ -342,7 +466,10 @@ function BenchmarkLaunch({
               )}
               {selectedBuild &&
                 (selectedBuild.changes ? (
-                  <ChangedFiles changes={selectedBuild.changes} />
+                  <ChangedFiles
+                    changes={selectedBuild.changes}
+                    describeProposal={false}
+                  />
                 ) : (
                   <p className="note">
                     Changed files are unavailable for these revisions.
@@ -425,11 +552,14 @@ function BenchmarkLaunch({
             selectedEngine ? { candidate_engine_id: selectedEngine.id } : null
           }
           estimate={native.estimate}
-          checked={
-            check?.state === "passed" &&
-            !check.setting &&
-            check.candidate.id === selectedEngine?.id
+          check={
+            !check?.setting &&
+            check?.candidate.id === selectedEngine?.id &&
+            check?.candidate.commit === selectedEngine?.commit
+              ? check
+              : undefined
           }
+          link={proposalLink(builds, selectedEngine)}
           existingComparison={Boolean(native.comparison)}
           starting={starting}
           onStart={onStart}
@@ -445,33 +575,39 @@ function BenchmarkLaunch({
           <summary>Advanced · compare settings on the same build</summary>
           <div className="verification-launch">
             <p className="note">
-              Compare MTP depth. The saved reference uses depth{" "}
-              {settings.current}.
+              The saved reference uses MTP at depth {settings.current}.
             </p>
             <label>
-              Candidate MTP depth
+              Candidate MTP setting
               <select
                 value={settingValue}
                 onChange={(event) => setSettingValue(event.target.value)}
                 disabled={starting}
               >
                 <option value="" disabled>
-                  Choose a depth
+                  Choose an MTP setting
                 </option>
                 {settings.values.map((depth) => (
                   <option key={depth} value={depth}>
-                    {depth}
+                    Depth {depth}
                   </option>
                 ))}
+                {settings.can_disable_mtp && (
+                  <option value="off">Disable MTP</option>
+                )}
               </select>
             </label>
             <BenchmarkActions
-              key={settingTarget?.setting.value ?? ""}
+              key={settingChoice(candidateSetting)}
               target={settingTarget}
               estimate={native.estimate}
-              checked={
-                check?.state === "passed" && check.setting?.value === value
+              check={
+                sameSetting(check?.setting, candidateSetting) &&
+                candidateSetting
+                  ? check
+                  : undefined
               }
+              link={{ state: "settings_only" }}
               starting={starting}
               onStart={onStart}
             />
@@ -519,9 +655,11 @@ function metricRow(label: string, value: ObjectData, unit: string) {
 function ComparisonResult({
   comparison,
   guided,
+  link,
 }: {
   comparison: Entry;
   guided?: boolean;
+  link?: ProposalLink | null;
 }) {
   const decision = object(comparison.decision);
   const plan = object(decision.plan ?? comparison.plan);
@@ -582,6 +720,11 @@ function ComparisonResult({
           Candidate {candidateName}
           {candidateRevision && ` · ${candidateRevision.slice(0, 12)}`}
         </p>
+      )}
+      {guided && (
+        <dl className="verification-statuses">
+          <ProposalStatus link={link} />
+        </dl>
       )}
       {reasons[0] && <p>{reasons[0]}</p>}
       {details.length > 0 && <p className="note">{details.join(" · ")}</p>}
@@ -797,6 +940,19 @@ export function ReportVerification({
   if (!hasProposal || (!external && !native)) return null;
   const comparison = native?.comparison ?? external?.comparison;
   const check = native?.check;
+  const builds = native?.builds ?? [];
+  const resultCandidate = object(native?.comparison?.candidate);
+  const resultLink =
+    native?.comparison?.proposal_link ??
+    proposalLink(
+      builds,
+      {
+        id: string(resultCandidate.id),
+        name: string(resultCandidate.name),
+        commit: string(resultCandidate.commit),
+      },
+      native?.comparison?.setting,
+    );
   const onlyExternalResult = Boolean(
     external?.comparison && !native?.comparison && !isActive,
   );
@@ -870,6 +1026,11 @@ export function ReportVerification({
       <div className="report-verification-body">
         {isActive && job ? (
           <div className="verification-progress">
+            {job.proposal_link && (
+              <dl className="verification-statuses">
+                <ProposalStatus link={job.proposal_link} />
+              </dl>
+            )}
             <div role="status">
               {job.candidate && (
                 <p className="note">Candidate {job.candidate.name}</p>
@@ -953,11 +1114,27 @@ export function ReportVerification({
               <section className="verification-quick-result" aria-live="polite">
                 <div className="comparison-result-heading">
                   <h3>Quick check result</h3>
-                  <Tag value={check.state} />
                 </div>
                 <p className="note">
                   Candidate <EngineLabel engine={check.candidate} />
                 </p>
+                <dl
+                  className="verification-statuses"
+                  aria-label="Quick check readiness and proposal scope"
+                >
+                  <div>
+                    <dt>Build readiness</dt>
+                    <dd>
+                      <strong>{readinessLabel(check)}</strong>
+                    </dd>
+                  </div>
+                  <ProposalStatus
+                    link={
+                      check.proposal_link ??
+                      proposalLink(builds, check.candidate, check.setting)
+                    }
+                  />
+                </dl>
                 <p>{check.message}</p>
                 {!!check.cases?.length && (
                   <p className="note">
@@ -978,7 +1155,11 @@ export function ReportVerification({
               </section>
             )}
             {native?.comparison && (
-              <ComparisonResult comparison={native.comparison} guided />
+              <ComparisonResult
+                comparison={native.comparison}
+                guided
+                link={resultLink}
+              />
             )}
             {native && (
               <BenchmarkLaunch

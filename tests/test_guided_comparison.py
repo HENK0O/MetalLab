@@ -433,3 +433,106 @@ def test_guided_same_build_changes_one_observed_setting(ready, monkeypatch, repo
     else:
         assert status["check"]["state"] == "passed" and status["check"]["setting"] == attempt["setting"]
     assert client.get(route).json()["settings"]["current"] == 3
+
+
+@pytest.mark.parametrize("observed", [True, False, None])
+def test_guided_disables_mtp_only_with_verified_per_request_modes(ready, monkeypatch, observed):
+    store = ready["app"].state.lab.s
+    with store.transaction() as db:
+        run = store.get(db, ready["run_id"], "runs")
+        settings = {"mtp": True, "mtp_depth": 3, "memory_saver": True}
+        draft = {"kind": "mtp", "fingerprint": digest("draft")}
+        profile = {"settings": settings, "draft": draft, "context_length": 4096, "tuning_key": "old"}
+        effective = {
+            "context_length": 4096,
+            **settings,
+            "runtime_profile": {
+                "settings": settings,
+                "draft_fingerprint": draft["fingerprint"],
+            },
+        }
+        capture = store.artifact(
+            db,
+            {
+                "raw": {
+                    "generation_mode": {
+                        "mtp_requested": observed is not None,
+                        "mtp_active": True,
+                        "mtp_depth": 3,
+                    }
+                }
+            },
+            "baseline.json",
+            run["id"],
+        )
+        store.update(
+            db,
+            run["id"],
+            runtime_profile=profile,
+            effective_config=effective,
+            samples=[{"artifact_id": capture["id"]}],
+        )
+
+    def benchmark(engine, _model, _workload, config, *, runtime_profile, **kwargs):
+        configured = runtime_profile["settings"]
+        mtp = configured["mtp"]
+        assert engine["id"] == ready["control"]["id"] and not config and kwargs["timeout"] <= 300
+        assert configured["memory_saver"] is True and configured["mtp_depth"] == 3
+        assert runtime_profile["draft"] == (draft if mtp else None)
+        assert runtime_profile["tuning_key"] == ("old" if mtp else None)
+        reported_active = mtp or observed is False
+        return {
+            "metrics": {"decode_tps": 112 if mtp else 100, "ttft_ms": 100, "peak_memory_bytes": 4096},
+            "effective_config": {
+                **effective,
+                "mtp": mtp,
+                "runtime_profile": {
+                    "settings": configured,
+                    "draft_fingerprint": draft["fingerprint"] if mtp else None,
+                },
+            },
+            "quality": {"token_hash": "1" * 16, "generated_tokens": 8, "stop_reason": "length"},
+            "prompt_tokens": 3,
+            "raw": {
+                "generation_mode": {
+                    "mtp_requested": mtp,
+                    "mtp_active": reported_active,
+                    "mtp_depth": 3 if reported_active else 0,
+                },
+            },
+        }
+
+    monkeypatch.setattr(adapters, "benchmark", benchmark)
+    client, route = ready["client"], ready["route"]
+    assert client.get(route).json()["settings"].get("can_disable_mtp", False) is (observed is not None)
+    for spoofed in (0, True, "false"):
+        assert client.post(route, json={"setting": {"key": "mtp", "value": spoofed}}).status_code == 422
+    attempt = {"setting": {"key": "mtp", "value": False}, "mode": "check"}
+    started = client.post(route, json=attempt)
+    if observed is None:
+        assert started.status_code == 409
+        return
+    assert started.is_success and started.json()["job"]["proposal_link"]["state"] == "settings_only"
+    assert ready["app"].state.worker.step()
+    status = client.get(route).json()
+    if observed:
+        assert status["check"]["state"] == "passed" and status["check"]["setting"] == attempt["setting"]
+        evidence = client.get("/api/v1/artifacts/" + status["check"]["raw_artifact_id"]).json()
+        assert evidence["proposal_link"]["state"] == "settings_only"
+    else:
+        assert status["job"]["state"] == "failed" and "record MTP disabled" in status["job"]["error"]
+        assert status["check"] is None
+
+
+def test_guided_keeps_readiness_when_a_build_is_archived(ready):
+    client, route = ready["client"], ready["route"]
+    started = _start(ready, mode="check")
+    assert started.is_success and ready["app"].state.worker.step()
+    store = ready["app"].state.lab.s
+    with store.transaction() as db:
+        store.update(db, ready["candidate"]["id"], archived_at="2026-12-01T22:00:00Z")
+    state = client.get(route).json()
+    assert state["candidates"] == []
+    assert ready["candidate"]["id"] not in [build["id"] for build in state["builds"]]
+    assert state["check"]["state"] == "passed"
+    assert _start(ready, mode="check").status_code == 409

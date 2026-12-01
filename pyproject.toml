@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "metallab"
-version = "0.1.0a3"
+version = "0.1.0a4"
 description = "Local inference diagnostics and reproducible experiments for Apple Silicon."
 readme = "README.md"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]

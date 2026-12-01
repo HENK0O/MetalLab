@@ -571,7 +571,7 @@ def summarize_result(report, *, preferred_signature=None):
         "proposal_selection_version": PROPOSAL_SELECTION_VERSION,
         "archived_proposal_excluded": old_target_excluded,
         "workload_notice": (
-            "This request used text. Its original image-encoder target was removed. Run a fresh investigation to verify a new proposal."
+            "This request used text. Its original image-encoder target was removed."
             if old_target_excluded
             else "Text-only request. Image encoders were excluded from prefill and decode analysis."
             if excluded

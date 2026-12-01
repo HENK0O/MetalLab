@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ActionForm, Empty, Properties, Section } from "./components";
-import { link, object, readable, request, submit } from "./api";
+import { ActionForm, Details, Empty, Properties, Section } from "./components";
+import { link, object, readable, request, string, submit, title } from "./api";
 import type { Entry, ObjectData, Refresh } from "./api";
 
 type SourceCopy = {
@@ -26,11 +26,27 @@ function space(bytes: number) {
   return bytes + " B";
 }
 
-export function RecoveryInventory({ experiments }: { experiments: Entry[] }) {
+export function RecoveryInventory({
+  engines,
+  experiments,
+  refresh,
+}: {
+  engines: Entry[];
+  experiments: Entry[];
+  refresh: Refresh;
+}) {
   const [inventory, setInventory] = useState<Recovery | null>(null);
   async function load() {
     setInventory(await request<Recovery>("/maintenance/recovery"));
   }
+  async function afterArchive() {
+    await Promise.all([load(), refresh()]);
+  }
+  const archivedOwners = new Map(
+    engines
+      .filter((engine) => engine.archived_at && object(engine.snapshot).id)
+      .map((engine) => [string(object(engine.snapshot).id), engine.id]),
+  );
 
   return (
     <Section
@@ -38,6 +54,24 @@ export function RecoveryInventory({ experiments }: { experiments: Entry[] }) {
       detail="See local source copies by revision and preview files you can reclaim."
     >
       <ActionForm secondary button="Inspect managed files" onRun={load} />
+      {engines.map((engine) => {
+        const snapshotId = string(object(engine.snapshot).id);
+        const copy =
+          archivedOwners.get(snapshotId) === engine.id
+            ? inventory?.items.find(
+                (item) =>
+                  item.can_preview_cleanup && item.snapshot_id === snapshotId,
+              )
+            : undefined;
+        return (
+          <BuildArchive
+            key={engine.id}
+            engine={engine}
+            copy={copy}
+            refresh={afterArchive}
+          />
+        );
+      })}
       {inventory && (
         <>
           <div className="padded">
@@ -88,9 +122,10 @@ export function RecoveryInventory({ experiments }: { experiments: Entry[] }) {
                       ? "Used by a registered engine."
                       : readable(item.status)}
                   </p>
-                  {item.can_preview_cleanup && (
-                    <UnusedCopyCleanup copy={item} refresh={load} />
-                  )}
+                  {item.can_preview_cleanup &&
+                    !archivedOwners.has(item.snapshot_id) && (
+                      <UnusedCopyCleanup copy={item} refresh={load} />
+                    )}
                   {experiment && item.status === "registered candidate" && (
                     <CandidateCleanup
                       experiment={experiment}
@@ -112,6 +147,87 @@ export function RecoveryInventory({ experiments }: { experiments: Entry[] }) {
         </>
       )}
     </Section>
+  );
+}
+
+type ArchivePreview = {
+  archived_at?: string;
+  reclaimable_bytes: number;
+  reclaim_reason?: string;
+};
+
+function BuildArchive({
+  engine,
+  copy,
+  refresh,
+}: {
+  engine: Entry;
+  copy?: SourceCopy;
+  refresh: Refresh;
+}) {
+  const [preview, setPreview] = useState<ArchivePreview>();
+  const route =
+    "/maintenance/builds/" + encodeURIComponent(engine.id) + "/archive";
+  const archived = Boolean(engine.archived_at || preview?.archived_at);
+  const revision = string(engine.commit).slice(0, 12);
+  return (
+    <details className="disclosure">
+      <summary>
+        {title(engine)} {revision && <code>{revision}</code>}
+        {archived && " · Archived"}
+      </summary>
+      <div className="padded">
+        {archived ? (
+          <>
+            <p className="note">
+              This build is archived. Its measurements and reports are available
+              in history.
+            </p>
+            {copy && <UnusedCopyCleanup copy={copy} refresh={refresh} />}
+          </>
+        ) : !engine.fixture ? (
+          <>
+            <ActionForm
+              secondary
+              button="Preview build archive"
+              onRun={async (_, key) => {
+                setPreview(await submit(route, { confirm: false }, key));
+              }}
+            />
+            {preview && (
+              <div className="cleanup-confirm">
+                <ActionForm
+                  button="Archive build"
+                  onRun={async (_, key) => {
+                    setPreview(await submit(route, { confirm: true }, key));
+                    await refresh();
+                  }}
+                >
+                  <p>
+                    Archive this registration and keep its measurements and
+                    reports.
+                  </p>
+                  <p>
+                    {preview.reclaimable_bytes > 0
+                      ? `About ${space(preview.reclaimable_bytes)} can be reclaimed from the managed source copy after archiving.`
+                      : preview.reclaim_reason ||
+                        "This build has no managed source copy to reclaim."}
+                  </p>
+                </ActionForm>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setPreview(undefined)}
+                >
+                  Keep build
+                </button>
+              </div>
+            )}
+          </>
+        ) : null}
+        <Details label="Registration details" value={engine} />
+      </div>
+    </details>
   );
 }
 

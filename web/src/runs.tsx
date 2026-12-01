@@ -177,7 +177,12 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
     if (selected && selected === selectedRunId) runTitle.current?.focus();
   }, [selected, selectedRunId]);
   const { data: run, error } = useDetail("runs", selectedRow);
-  const ready = !!(w.engines.length && w.models.length && w.workloads.length);
+  const activeEngines = w.engines.filter((entry) => !entry.archived_at);
+  const ready = !!(
+    activeEngines.length &&
+    w.models.length &&
+    w.workloads.length
+  );
   const metrics = object(run?.metrics);
   const manifest = object(run?.manifest);
   const frozenEngine = object(manifest.engine);
@@ -237,7 +242,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
             }}
           >
             <div className="fields three">
-              <Choice label="Engine" name="engine_id" rows={w.engines} />
+              <Choice label="Engine" name="engine_id" rows={activeEngines} />
               <Choice label="Model" name="model_id" rows={w.models} />
               <Choice label="Workload" name="workload_id" rows={w.workloads} />
             </div>
@@ -265,23 +270,27 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
             </div>
             <div className="run-title-actions">
               <Tag value={run.status ?? "completed"} />
-              {run.status === "completed" && engine && model && workload && (
-                <ActionForm
-                  key={run.id}
-                  secondary
-                  button="Repeat baseline"
-                  pendingLabel="Queuing…"
-                  onRun={async (_, key) => {
-                    const queued = await submit<Entry>(
-                      "/baselines/" + encodeURIComponent(run.id) + "/repeat",
-                      {},
-                      key,
-                    );
-                    await refresh();
-                    location.hash = link("Runs", string(queued.run_id));
-                  }}
-                />
-              )}
+              {run.status === "completed" &&
+                engine &&
+                !engine.archived_at &&
+                model &&
+                workload && (
+                  <ActionForm
+                    key={run.id}
+                    secondary
+                    button="Repeat baseline"
+                    pendingLabel="Queuing…"
+                    onRun={async (_, key) => {
+                      const queued = await submit<Entry>(
+                        "/baselines/" + encodeURIComponent(run.id) + "/repeat",
+                        {},
+                        key,
+                      );
+                      await refresh();
+                      location.hash = link("Runs", string(queued.run_id));
+                    }}
+                  />
+                )}
             </div>
           </div>
           <div className="run-meta">
@@ -291,6 +300,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
             </span>
             <span>
               {title(engine, string(run.adapter, "Engine unavailable"))}
+              {Boolean(engine?.archived_at) && " · Archived build"}
             </span>
             <span>{title(model, "Model unavailable")}</span>
           </div>
@@ -376,6 +386,7 @@ export function Runs({ workspace: w, refresh, selected, detail }: ViewProps) {
             <Profiles
               key={run.id}
               run={run}
+              engineArchived={Boolean(engine?.archived_at)}
               profiles={w.profiles.filter((p) => p.run_id === run.id)}
               refresh={refresh}
             />

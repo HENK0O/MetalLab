@@ -67,6 +67,7 @@ def execute(
     disable_allocator_cache: bool = False,
     inkling_draft: Path | None = None,
     cpu_sample: Path | None = None,
+    trace_cache_clear: bool = False,
     on_stdout_line: Callable[[bytes], None] | None = None,
 ) -> bytes:
     if not Path(argv[0]).is_absolute() or not 0 < timeout <= 86400:
@@ -99,6 +100,8 @@ def execute(
         }
         if cpu_sample is not None:
             env["METALLAB_CPU_PROFILE"] = str(cpu_sample)
+        if trace_cache_clear:
+            env["MLXL3_OPERATION_TRACE"] = "clear_cache"
         if disable_allocator_cache:
             env["MLXL3_ALLOCATOR_CACHE_MIB"] = "0"
         if inkling_draft is not None:

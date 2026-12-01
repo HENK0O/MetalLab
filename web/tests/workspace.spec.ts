@@ -478,6 +478,115 @@ test("the first-screen demo leaves the real workspace unchanged", async ({
   ).toBe(false);
 });
 
+test("settings previews engine archiving and separately reclaims managed source", async ({
+  page,
+  agent,
+}) => {
+  const engine = {
+    id: "archive-test-build",
+    name: "Older local build",
+    kind: "mlxl3",
+    commit: "a".repeat(40),
+    snapshot: { id: "b".repeat(32) },
+  };
+  let archived = false;
+  let reclaimed = false;
+  const requests: string[] = [];
+  await page.route("**/api/v1/state", async (route) => {
+    const live = await route.fetch();
+    const state = await live.json();
+    await route.fulfill({
+      response: live,
+      json: {
+        ...state,
+        engines: [
+          { ...engine, ...(archived ? { archived_at: "2026-12-01" } : {}) },
+        ],
+      },
+    });
+  });
+  await page.route("**/maintenance/builds/*/archive", async (route) => {
+    const { confirm } = route.request().postDataJSON();
+    requests.push(confirm ? "archive" : "preview archive");
+    archived ||= confirm === true;
+    await route.fulfill({
+      json: {
+        archived_at: archived ? "2026-12-01" : null,
+        reclaimable_bytes: 1536 * 1024 ** 2,
+      },
+    });
+  });
+  await page.route("**/maintenance/recovery", async (route) => {
+    await route.fulfill({
+      json: {
+        totals: {
+          sources: reclaimed ? 0 : 1536 * 1024 ** 2,
+          artifacts: 12,
+          profiles: 0,
+        },
+        items: reclaimed
+          ? []
+          : [
+              {
+                snapshot_id: engine.snapshot.id,
+                allocated_bytes: 1536 * 1024 ** 2,
+                commit: engine.commit,
+                status: "registered",
+                engines: archived ? [] : [engine.name],
+                can_preview_cleanup: archived,
+              },
+            ],
+      },
+    });
+  });
+  await page.route("**/maintenance/snapshots/*/cleanup", async (route) => {
+    const { confirm, preview_key } = route.request().postDataJSON();
+    if (confirm) {
+      expect(preview_key).toBe("reviewed-source");
+      requests.push("reclaim");
+      reclaimed = true;
+    } else {
+      requests.push("preview reclaim");
+    }
+    await route.fulfill({
+      json: {
+        preview_key: "reviewed-source",
+        allocated_bytes: 1536 * 1024 ** 2,
+      },
+    });
+  });
+  await page.goto(
+    agent.url + "/#token=" + encodeURIComponent(await agent.token()),
+  );
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.locator("summary").filter({ hasText: engine.name }).click();
+  await page.getByRole("button", { name: "Preview build archive" }).click();
+  await expect(
+    page.getByText("About 1.50 GiB can be reclaimed", { exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Archive build", exact: true })
+    .click();
+  await expect(
+    page.getByText("Its measurements and reports are available in history.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  expect(requests).toEqual(["preview archive", "archive"]);
+  await page.getByText("Unused source copy", { exact: true }).click();
+  await page.getByRole("button", { name: "Preview source cleanup" }).click();
+  await page.getByRole("button", { name: "Remove unused source copy" }).click();
+  await expect(
+    page.getByText("No managed snapshots or worktrees"),
+  ).toBeVisible();
+  expect(requests).toEqual([
+    "preview archive",
+    "archive",
+    "preview reclaim",
+    "reclaim",
+  ]);
+});
+
 test("theme settings apply distinct palettes and restore the selected theme", async ({
   page,
   agent,
@@ -609,7 +718,7 @@ test("baseline progress distinguishes a queued job from a confirmed model load",
   ).toBeVisible();
 });
 
-test("analyzing a saved measurement opens the new investigation", async ({
+test("saved measurements and superseded reports open a new analysis", async ({
   page,
   agent,
 }) => {
@@ -633,7 +742,22 @@ test("analyzing a saved measurement opens the new investigation", async ({
       label: "Reviewing the saved measurement.",
     },
   };
-  const investigations = [measurement];
+  const archived = {
+    ...research,
+    id: "original-report",
+    name: "Original Inkling report",
+    status: "completed",
+    report_id: "original-markdown",
+    research_summary: {
+      result_summary: { headline: "Time the image encoder" },
+    },
+  };
+  const resumed = {
+    ...research,
+    id: "reanalysis",
+    reanalyzed_report_id: archived.id,
+  };
+  const investigations = [measurement, archived];
   await page.route("**/api/v1/state", async (route) => {
     await route.fulfill({
       json: {
@@ -666,6 +790,34 @@ test("analyzing a saved measurement opens the new investigation", async ({
     investigations.unshift(research);
     await route.fulfill({ json: research });
   });
+  let reanalyzed = false;
+  await page.route("**/original-report/summary", (route) =>
+    route.fulfill({
+      json: {
+        headline: "Confirm the text decode call",
+        proposed: "Capture calls on the measured request.",
+        workload_notice: "The original image-encoder target was removed.",
+        archived_proposal_excluded: true,
+        legacy_reanalysis: {
+          available: !reanalyzed,
+          investigation_id: reanalyzed ? resumed.id : undefined,
+          comparisons: [
+            {
+              id: "historical-comparison",
+              name: "Earlier candidate",
+              outcome: "inconclusive",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/original-report/research/reuse", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    reanalyzed = true;
+    investigations.unshift(resumed);
+    await route.fulfill({ json: resumed });
+  });
   await page.goto(
     agent.url + "/#token=" + encodeURIComponent(await agent.token()),
   );
@@ -675,6 +827,25 @@ test("analyzing a saved measurement opens the new investigation", async ({
   await expect(
     page.getByText("Reviewing the saved measurement."),
   ).toBeVisible();
+  await page.evaluate(() => (location.hash = "#setup/original-report"));
+  await expect(page.getByText("Confirm the text decode call")).toBeVisible();
+  await expect(page.getByText("Time the image encoder")).toHaveCount(0);
+  await expect(page.getByText("Verify this proposal")).toHaveCount(0);
+  await page.getByText("Comparisons for the original proposal (1)").click();
+  await expect(
+    page.getByRole("link", { name: "Earlier candidate" }),
+  ).toHaveAttribute("href", "#experiments/historical-comparison");
+  await page
+    .getByRole("button", { name: "Reanalyze saved measurement" })
+    .click();
+  await expect(page).toHaveURL(/#setup\/reanalysis$/);
+  await expect(
+    page.getByText("Reviewing the saved measurement."),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("link", { name: "Open reanalysis" }),
+  ).toHaveAttribute("href", "#setup/reanalysis");
 });
 
 test("research shows confirmed stage counts and saves a partial report on request", async ({
@@ -689,7 +860,7 @@ test("research shows confirmed stage counts and saves a partial report on reques
   let checkPassed = false;
   let confirmationComplete = false;
   let candidateRegistered = false;
-  let guidedSetting: { key: string; value: number } | null = null;
+  let guidedSetting: { key: string; value: number | boolean } | null = null;
   const reference = { id: "reference", name: "MLXL3", commit: "a".repeat(40) };
   const variant = {
     id: "variant",
@@ -933,7 +1104,7 @@ test("research shows confirmed stage counts and saves a partial report on reques
         if (guidedSetting) {
           expect(body).toEqual({
             mode: "check",
-            setting: { key: "mtp_depth", value: 2 },
+            setting: { key: "mtp", value: false },
           });
         } else {
           expect(body).toEqual({
@@ -968,7 +1139,12 @@ test("research shows confirmed stage counts and saves a partial report on reques
             check: { loads: 4, seconds: 28 },
             based_on: "Estimate uses the saved model load and request time.",
           },
-          settings: { key: "mtp_depth", current: 3, values: [1, 2] },
+          settings: {
+            key: "mtp_depth",
+            current: 3,
+            values: [1, 2],
+            can_disable_mtp: true,
+          },
           check: checkPassed
             ? {
                 state: "passed",
@@ -1002,7 +1178,7 @@ test("research shows confirmed stage counts and saves a partial report on reques
                   state: guidedState,
                   mode: guidedMode,
                   candidate: guidedSetting
-                    ? { ...reference, name: "MTP depth 2" }
+                    ? { ...reference, name: "MTP disabled" }
                     : variant,
                   setting: guidedSetting,
                   raw_artifact_id:
@@ -1188,6 +1364,12 @@ test("research shows confirmed stage counts and saves a partial report on reques
   await expect(
     page.getByText("Primary prompt passed · Held-out prompt passed"),
   ).toBeVisible();
+  const scopeStatus = page.locator(
+    'dl[aria-label="Comparison readiness and proposal scope"]',
+  );
+  await expect(scopeStatus).toContainText("Settings and output matched");
+  await expect(scopeStatus).toContainText("Target file unchanged");
+  await expect(scopeStatus).toContainText("Link to proposal");
   await expect(
     page.getByRole("link", { name: "Download quick check evidence" }),
   ).toHaveAttribute("href", /\/artifacts\/raw-check-evidence$/);
@@ -1260,9 +1442,14 @@ test("research shows confirmed stage counts and saves a partial report on reques
   );
   await advanced.click();
   const settings = advanced.locator("..");
-  await settings.getByLabel("Candidate MTP depth").selectOption("2");
+  const mtp = settings.getByLabel("Candidate MTP setting");
+  await expect(mtp.getByRole("option", { name: "Depth 2" })).toHaveCount(1);
+  await mtp.selectOption("off");
+  await expect(
+    settings.getByText("Settings-only comparison", { exact: true }),
+  ).toBeVisible();
   await settings.getByRole("button", { name: "Run quick check" }).click();
-  await expect(page.getByText("Candidate MTP depth 2")).toBeVisible();
+  await expect(page.getByText("Candidate MTP disabled")).toBeVisible();
 });
 
 test("discovers models once and remembers a compatible selection", async ({

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0a4
+
+- Replay an allocator cache-clear proposal on a compatible MLXL3 trace build and link the exact call count and host time to the report.
+- Show build readiness and the candidate's relationship to the proposal side by side before comparison.
+- Compare MTP enabled and disabled on eligible saved baselines, with per-arm execution and output checks.
+- Archive registered builds and preview separate source cleanup while retaining measurements and reports.
+- Reanalyze a saved measurement from a superseded report and identify comparisons tied to the original proposal.
+
 ## 0.1.0a3
 
 - Exclude image encoders from text-only research, prioritize observed execution, and ask for an activation capture when the proposed operation is unverified.
